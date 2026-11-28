@@ -19,8 +19,6 @@ LegionView {
     property string kitSavedPath: ""
     property string copiedText: ""
     readonly property var gamification: shell ? shell.gamification : ({})
-    readonly property var summary: shell ? shell.accountSummary : ({})
-    readonly property var streak: Api.streakOf(gamification)
     readonly property var achievements: Api.achievementsOf(gamification)
     readonly property var achievementItems: Api.achievementItems(gamification)
     readonly property var rewards: Api.rewardsOf(gamification)
@@ -38,9 +36,7 @@ LegionView {
     function activate() {
         Api.refreshMe(api)
         if (shell) {
-            shell.refreshWallet()
             shell.refreshGamification(false)
-            shell.refreshAccountSummary(false)
         }
         kitSaved = false
         copiedText = ""
@@ -260,139 +256,6 @@ LegionView {
                 detail: account.serverError
                 canRetry: true
                 onRetry: account.activate()
-            }
-
-            // ---- progress summary --------------------------------------
-            // Informational only: keep the neutral panel chrome so the
-            // identity card stays the single blinking accent on this page.
-            NeonFrame {
-                width: parent.width
-                height: progressColumn.implicitHeight + Theme.spaceXl * 2
-
-                ColumnLayout {
-                    id: progressColumn
-                    anchors.fill: parent
-                    anchors.margins: Theme.spaceXl
-                    spacing: Theme.spaceM
-
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: Theme.spaceM
-
-                        Label {
-                            Layout.fillWidth: true
-                            text: qsTr("Прогресс")
-                            color: Theme.text
-                            font.pointSize: Theme.fontTitle
-                            font.bold: true
-                        }
-
-                        StatusPill {
-                            text: qsTr("Серия: %1").arg(Number(account.streak.current || 0))
-                            tone: Number(account.streak.current || 0) > 0 ? "good" : "neutral"
-                        }
-
-                        StatusPill {
-                            text: qsTr("Достижения: %1 / %2")
-                                .arg(Number(account.achievements.total_earned || 0))
-                                .arg(Number(account.achievements.total_count || 0))
-                            tone: "accent"
-                        }
-                    }
-
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: Theme.spaceXl
-
-                        ColumnLayout {
-                            spacing: 0
-
-                            Label {
-                                text: qsTr("На балансе")
-                                color: Theme.textMuted
-                                font.pointSize: Theme.fontSmall
-                            }
-
-                            Label {
-                                text: account.summary.wallet_total !== undefined
-                                      ? Theme.money(account.summary.wallet_total)
-                                      : (account.shell ? Theme.money(Api.totalBalance(account.shell.wallet)) : Theme.money(0))
-                                color: Theme.text
-                                font.pointSize: Theme.fontTitle
-                                font.bold: true
-                            }
-                        }
-
-                        ColumnLayout {
-                            spacing: 0
-
-                            Label {
-                                text: qsTr("Всего пополнено")
-                                color: Theme.textMuted
-                                font.pointSize: Theme.fontSmall
-                            }
-
-                            Label {
-                                text: Theme.money(account.summary.total_deposited || 0)
-                                color: Theme.text
-                                font.pointSize: Theme.fontTitle
-                                font.bold: true
-                            }
-                        }
-
-                        ColumnLayout {
-                            spacing: 0
-
-                            Label {
-                                text: qsTr("Активные сессии")
-                                color: Theme.textMuted
-                                font.pointSize: Theme.fontSmall
-                            }
-
-                            Label {
-                                text: String(Number(account.summary.active_session_count || 0))
-                                color: Theme.text
-                                font.pointSize: Theme.fontTitle
-                                font.bold: true
-                            }
-                        }
-
-                        ColumnLayout {
-                            spacing: 0
-
-                            Label {
-                                text: qsTr("Награды")
-                                color: Theme.textMuted
-                                font.pointSize: Theme.fontSmall
-                            }
-
-                            Label {
-                                text: String(Number(account.summary.unused_reward_count || 0))
-                                color: Theme.text
-                                font.pointSize: Theme.fontTitle
-                                font.bold: true
-                            }
-                        }
-
-                        Item { Layout.fillWidth: true }
-                    }
-
-                    Label {
-                        Layout.fillWidth: true
-                        visible: account.streak.today_connected === true
-                        text: qsTr("Сегодняшний день уже засчитан в серию.")
-                        color: Theme.success
-                        font.pointSize: Theme.fontSmall
-                    }
-
-                    Label {
-                        Layout.fillWidth: true
-                        visible: account.streak.freeze_available === true
-                        text: qsTr("Доступна заморозка серии на пропущенный день.")
-                        color: Theme.warning
-                        font.pointSize: Theme.fontSmall
-                    }
-                }
             }
 
             // ---- achievements -----------------------------------------
