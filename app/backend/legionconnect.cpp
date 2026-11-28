@@ -101,7 +101,8 @@ LegionConnect::LegionConnect(ComputerManager* manager, QObject* parent) :
                                      << (m_SessionProfileId.isEmpty()
                                              ? QStringLiteral(LEGION_PROFILE_NAME)
                                              : m_SessionProfileId)
-                                     << QStringLiteral("--disable-auto-connect"),
+                                     << QStringLiteral("--disable-auto-connect")
+                                     << QStringLiteral("--disable-dns"),
                        NetbirdUp);
             break;
 
@@ -109,6 +110,15 @@ LegionConnect::LegionConnect(ComputerManager* manager, QObject* parent) :
             m_Cleaning = false;
             m_NetbirdTouched = false;
             m_Stage = Idle;
+            // The previous profile is selected again, but the session's
+            // `netbird down` left it disconnected. Restore connectivity
+            // detached so a slow daemon/SSO cannot block teardown.
+            if (exitStatus == QProcess::NormalExit && exitCode == 0) {
+                const QString exe = findNetbirdExecutable();
+                if (!exe.isEmpty()) {
+                    QProcess::startDetached(exe, QStringList() << QStringLiteral("up"));
+                }
+            }
             break;
 
         case NetbirdUp:
@@ -282,6 +292,10 @@ void LegionConnect::shutdown()
         run(QStringList() << QStringLiteral("profile")
                           << QStringLiteral("select") << m_PreviousProfileId);
     }
+
+    // Reconnect the restored profile after the selection is committed. The
+    // session's `down` disconnected it; leaving it down surprises the user.
+    QProcess::startDetached(exe, QStringList() << QStringLiteral("up"));
 
     m_NetbirdTouched = false;
     m_SessionProfileId.clear();
@@ -522,7 +536,17 @@ void LegionConnect::addHost()
         return;
     }
 
-    if (m_AddRetries++ >= 3) {
+    // NetBird discovery (and a previous attempt) may have already added this
+    // PC. addNewHost() then folds it into the existing entry and emits
+    // nothing when no field changed, so waiting for computerStateChanged
+    // would stall the flow. Use the host we already know.
+    NvComputer* existing = findComputerByAddress(m_PcIp);
+    if (existing != nullptr && existing->state == NvComputer::CS_ONLINE) {
+        startPairing(existing);
+        return;
+    }
+
+    if (m_AddRetries++ >= 10) {
         fail(tr("Игровой ПК недоступен. Попробуйте ещё раз."));
         return;
     }
@@ -534,7 +558,7 @@ void LegionConnect::addHost()
     // computerStateChanged and retry on a timer.
     m_Manager->addNewHost(NvAddress(m_PcIp, DEFAULT_HTTP_PORT), true, m_PcName);
 
-    QTimer::singleShot(6000, this, [this]() {
+    QTimer::singleShot(5000, this, [this]() {
         if (m_Stage == WaitingForHost) {
             addHost();
         }
@@ -769,7 +793,9 @@ QString LegionConnect::findNetbirdExecutable() const
 NvComputer* LegionConnect::findComputerByAddress(const QString& ip) const
 {
     for (NvComputer* computer : m_Manager->getComputers()) {
-        if (computer->activeAddress.address() == ip || computer->localAddress.address() == ip) {
+        if (computer->activeAddress.address() == ip ||
+                computer->localAddress.address() == ip ||
+                computer->manualAddress.address() == ip) {
             return computer;
         }
     }

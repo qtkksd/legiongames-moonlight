@@ -1105,6 +1105,15 @@ Item {
             shell.refreshWallet(true)
             shell.refreshAccountModels(true)
         }
+
+        function onLegionConnectFailed(error) {
+            // The lease is unusable once the client-side connect fails. Stop
+            // it immediately instead of waiting for the server pending
+            // timeout to reclaim the PC.
+            if (shell.session) {
+                Api.stopSession(shell.api, shell.session.id)
+            }
+        }
     }
 
     // Foreground reconciliation. `windowVisible` catches minimize/restore and
