@@ -448,6 +448,97 @@ LegionView {
                 }
             }
 
+            // ---- wallet -------------------------------------------------
+            Row {
+                width: parent.width
+                spacing: Theme.spaceL
+
+                BalancePanel {
+                    width: (parent.width - Theme.spaceL) / 3
+                    title: qsTr("Всего на балансе")
+                    balance: Api.totalBalance(home.wallet)
+                    bonus: "0"
+                    minutes: -1
+                }
+
+                NeonFrame {
+                    width: parent.width - ((parent.width - Theme.spaceL) / 3) - Theme.spaceL
+                    height: walletColumn.implicitHeight + Theme.spaceL * 2
+
+                    ColumnLayout {
+                        id: walletColumn
+                        anchors.fill: parent
+                        anchors.margins: Theme.spaceL
+                        spacing: Theme.spaceXs
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: Theme.spaceM
+
+                            Label {
+                                Layout.fillWidth: true
+                                text: qsTr("Кошелёк по клубам")
+                                color: Theme.textMuted
+                                font.pointSize: Theme.fontSmall
+                            }
+
+                            LegionButton {
+                                kind: "secondary"
+                                compact: true
+                                text: qsTr("Пополнить")
+                                onClicked: home.goSection("wallet")
+                            }
+                        }
+
+                        Repeater {
+                            model: home.wallet
+
+                            delegate: RowLayout {
+                                Layout.fillWidth: true
+                                spacing: Theme.spaceM
+
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: modelData.club && modelData.club.name
+                                          ? modelData.club.name
+                                          : home.clubLabel(modelData.club_id)
+                                    color: Theme.text
+                                    font.pointSize: Theme.fontSmall
+                                    elide: Text.ElideRight
+                                }
+
+                                ColumnLayout {
+                                    spacing: 0
+
+                                    Label {
+                                        Layout.alignment: Qt.AlignRight
+                                        text: Theme.money(Api.clubMain(modelData))
+                                        color: Api.clubMain(modelData) > 0 ? Theme.text : Theme.warning
+                                        font.pointSize: Theme.fontSmall
+                                        font.bold: true
+                                    }
+
+                                    Label {
+                                        Layout.alignment: Qt.AlignRight
+                                        visible: Api.clubBonus(modelData) > 0
+                                        text: qsTr("+ бонус %1").arg(Theme.money(Api.clubBonus(modelData)))
+                                        color: Theme.success
+                                        font.pointSize: Theme.fontSmall
+                                    }
+                                }
+                            }
+                        }
+
+                        Label {
+                            visible: home.wallet.length === 0
+                            text: qsTr("Баланс пока пуст")
+                            color: Theme.textMuted
+                            font.pointSize: Theme.fontSmall
+                        }
+                    }
+                }
+            }
+
             // ---- daily streak and tasks ---------------------------------
             Row {
                 width: parent.width
@@ -612,97 +703,6 @@ LegionView {
                                     font.pointSize: Theme.fontSmall
                                 }
                             }
-                        }
-                    }
-                }
-            }
-
-            // ---- wallet -------------------------------------------------
-            Row {
-                width: parent.width
-                spacing: Theme.spaceL
-
-                BalancePanel {
-                    width: (parent.width - Theme.spaceL) / 3
-                    title: qsTr("Всего на балансе")
-                    balance: Api.totalBalance(home.wallet)
-                    bonus: "0"
-                    minutes: -1
-                }
-
-                NeonFrame {
-                    width: parent.width - ((parent.width - Theme.spaceL) / 3) - Theme.spaceL
-                    height: walletColumn.implicitHeight + Theme.spaceL * 2
-
-                    ColumnLayout {
-                        id: walletColumn
-                        anchors.fill: parent
-                        anchors.margins: Theme.spaceL
-                        spacing: Theme.spaceXs
-
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: Theme.spaceM
-
-                            Label {
-                                Layout.fillWidth: true
-                                text: qsTr("Кошелёк по клубам")
-                                color: Theme.textMuted
-                                font.pointSize: Theme.fontSmall
-                            }
-
-                            LegionButton {
-                                kind: "secondary"
-                                compact: true
-                                text: qsTr("Пополнить")
-                                onClicked: home.goSection("wallet")
-                            }
-                        }
-
-                        Repeater {
-                            model: home.wallet
-
-                            delegate: RowLayout {
-                                Layout.fillWidth: true
-                                spacing: Theme.spaceM
-
-                                Label {
-                                    Layout.fillWidth: true
-                                    text: modelData.club && modelData.club.name
-                                          ? modelData.club.name
-                                          : home.clubLabel(modelData.club_id)
-                                    color: Theme.text
-                                    font.pointSize: Theme.fontSmall
-                                    elide: Text.ElideRight
-                                }
-
-                                ColumnLayout {
-                                    spacing: 0
-
-                                    Label {
-                                        Layout.alignment: Qt.AlignRight
-                                        text: Theme.money(Api.clubMain(modelData))
-                                        color: Api.clubMain(modelData) > 0 ? Theme.text : Theme.warning
-                                        font.pointSize: Theme.fontSmall
-                                        font.bold: true
-                                    }
-
-                                    Label {
-                                        Layout.alignment: Qt.AlignRight
-                                        visible: Api.clubBonus(modelData) > 0
-                                        text: qsTr("+ бонус %1").arg(Theme.money(Api.clubBonus(modelData)))
-                                        color: Theme.success
-                                        font.pointSize: Theme.fontSmall
-                                    }
-                                }
-                            }
-                        }
-
-                        Label {
-                            visible: home.wallet.length === 0
-                            text: qsTr("Баланс пока пуст")
-                            color: Theme.textMuted
-                            font.pointSize: Theme.fontSmall
                         }
                     }
                 }

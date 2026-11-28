@@ -263,11 +263,11 @@ LegionView {
             }
 
             // ---- progress summary --------------------------------------
+            // Informational only: keep the neutral panel chrome so the
+            // identity card stays the single blinking accent on this page.
             NeonFrame {
                 width: parent.width
                 height: progressColumn.implicitHeight + Theme.spaceXl * 2
-                highlighted: true
-                flicker: true
 
                 ColumnLayout {
                     id: progressColumn
