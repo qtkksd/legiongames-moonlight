@@ -15,13 +15,24 @@ Dialog {
     readonly property string tone: notice && notice.tone ? String(notice.tone) : "danger"
     readonly property color accent: Theme.noticeColor(tone)
 
+    // Size from the host that owns the notification center, not from the
+    // popup's visual parent. On the first open Qt reparents the popup into
+    // the overlay before that item has a size, so parent.width can be 0.
+    // The content then lays out at a negative width and the first frame is
+    // oversized; reopening is normal because the overlay is already sized.
+    property real hostWidth: 0
+    readonly property real panelWidth: Math.min(650, Math.max(320,
+        hostWidth > 0 ? hostWidth - Theme.spaceXl * 2 : 650))
+    readonly property real panelContentWidth: Math.max(0,
+        panelWidth - leftPadding - rightPadding)
+
     signal dismissed()
 
     modal: true
     // Do not use the platform dim: NotificationCenter renders the product
     // scrim/blur behind this dialog.
     dim: false
-    width: Math.min(650, parent ? parent.width - Theme.spaceXl * 2 : 650)
+    width: panelWidth
     padding: Theme.spaceXl
     closePolicy: Popup.CloseOnEscape
     transformOrigin: Item.Center
@@ -78,7 +89,7 @@ Dialog {
     }
 
     contentItem: ColumnLayout {
-        width: dialog.availableWidth
+        width: dialog.panelContentWidth
         spacing: Theme.spaceM
 
         RowLayout {
@@ -125,7 +136,7 @@ Dialog {
     }
 
     footer: Item {
-        width: dialog.availableWidth
+        width: dialog.panelContentWidth
         implicitHeight: footerRow.implicitHeight + Theme.spaceM * 2
 
         RowLayout {

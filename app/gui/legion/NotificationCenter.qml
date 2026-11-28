@@ -181,6 +181,7 @@ Item {
 
     NoticePopup {
         id: popupView
+        hostWidth: center.width
         notice: center.popup
         onDismissed: center.dismissPopup()
     }
