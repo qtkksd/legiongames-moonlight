@@ -9,9 +9,10 @@ import "Api.js" as Api
 import "Theme.js" as Theme
 import ".."
 
-// Session control: creating, provisioning, connecting, active, disconnected,
-// expired. The stream itself is the existing StreamSegue/AppView flow; this
-// page only drives the authenticated connect material and the server state.
+// Session control: the selected club before a lease exists, then the pending,
+// connecting, active, disconnected and expired states. The stream itself is the
+// existing StreamSegue/AppView flow; this page only drives the authenticated
+// connect material and the server state.
 LegionView {
     id: sessionView
 
@@ -31,6 +32,10 @@ LegionView {
     // visible clock instead of an independent 60s timer.
     property int lastWalletMinute: -1
     property bool startRequested: false
+    // Set when QueueView navigates here after a queue claim: the pending lease
+    // already exists, so this page only runs the connect sequence and must
+    // never POST /sessions again.
+    property bool autoConnectStarted: false
     property ComputerModel computerModel: createModel()
 
     readonly property var session: shell ? shell.session : null
@@ -41,77 +46,126 @@ LegionView {
     readonly property bool disconnected: status === "disconnected"
     readonly property bool finished: status === "expired" || status === "stopped"
     readonly property bool connectPending: api ? (api.connectPending === true) : false
-    readonly property string clubName: session && shell ? shell.clubName(session.club_id) : qsTr("Клуб")
     readonly property string pcName: session && session.pc && session.pc.name
                                      ? String(session.pc.name) : qsTr("Компьютер")
     readonly property var walletRow: session && shell ? shell.walletFor(session.club_id) : null
+    readonly property bool autoConnect: params && params.autoConnect === true
+
+    // One page covers two situations: a selected club without a lease, and a
+    // lease that is pending or active. The club id comes from the route first
+    // and from the server lease second.
+    readonly property int selectedClubId: {
+        // A lease is authoritative for its own club; the route id only applies
+        // when the page has no session yet.
+        if (session && session.club_id !== undefined && session.club_id !== null) {
+            return Number(session.club_id)
+        }
+        if (params && params.clubId !== undefined && params.clubId !== null) {
+            return Number(params.clubId)
+        }
+        return -1
+    }
+    // Bumped by the catalog signal only so the availability binding re-evaluates.
+    property int catalogTick: 0
+    readonly property var selectedClub: {
+        catalogTick
+        return shell && selectedClubId > 0 ? shell.clubById(selectedClubId) : null
+    }
+    readonly property var selectedWalletRow: shell && selectedClubId > 0
+                                               ? shell.walletFor(selectedClubId) : null
+    readonly property bool preSession: !hasSession && selectedClubId > 0
+
+    readonly property string clubName: {
+        if (session && shell) {
+            var sessionName = shell.clubName(session.club_id)
+            if (sessionName && sessionName.length > 0) {
+                return sessionName
+            }
+        }
+        if (params && params.name) {
+            return String(params.name)
+        }
+        if (shell && selectedClubId > 0) {
+            var routeName = shell.clubName(selectedClubId)
+            if (routeName && routeName.length > 0) {
+                return routeName
+            }
+        }
+        return qsTr("Клуб")
+    }
+
+    readonly property int selectedMinutes: selectedWalletRow
+                                           ? Number(selectedWalletRow.minutes || 0) : -1
+    readonly property real selectedBalance: selectedWalletRow
+                                            ? Number(selectedWalletRow.balance || 0) : 0
     readonly property int expectedMinutes: {
         if (session && session.minutes !== undefined && session.minutes !== null) {
             return Number(session.minutes)
         }
-        return pendingMinutes
+        return selectedMinutes
     }
 
-    // Pre-session confirmation. The club page navigates here with an intent;
-    // no lease exists and no PC is claimed until the user presses Play.
-    readonly property int pendingClubId: params && params.clubId !== undefined
-                                         ? Number(params.clubId) : -1
-    readonly property string pendingClubName: params && params.name
-                                               ? String(params.name)
-                                               : (shell && pendingClubId > 0
-                                                  ? shell.clubName(pendingClubId)
-                                                  : qsTr("Клуб"))
-    readonly property var pendingWalletRow: shell && pendingClubId > 0
-                                             ? shell.walletFor(pendingClubId) : null
-    readonly property int pendingMinutes: pendingWalletRow
-                                          ? Number(pendingWalletRow.minutes || 0) : -1
-    readonly property real pendingBalance: pendingWalletRow
-                                           ? Number(pendingWalletRow.balance || 0) : 0
-
-    // Availability for the local confirmation page. The shell catalog is the
-    // only source; -1 means "not known yet" and must not be treated as full.
-    property int pendingCatalogTick: 0
-    property bool clearingPending: false
-    property string clearingPendingId: ""
-    property bool joiningQueue: false
-    property bool playedThisPage: false
-    // Set when the server reports the club full after Play; keeps the queue
-    // state visible even if the cached catalog still showed a free PC.
-    property bool queueFallback: false
-
-    readonly property var pendingClub: {
-        pendingCatalogTick
-        return shell && pendingClubId > 0 ? shell.clubById(pendingClubId) : null
+    // Availability for the selected club. The shell catalog is the only
+    // source; -1 means "not known yet" and is never treated as full.
+    readonly property int freeUnits: {
+        if (!selectedClub || selectedClub.free_units === undefined ||
+                selectedClub.free_units === null) {
+            return -1
+        }
+        return Number(selectedClub.free_units)
     }
-    readonly property int pendingFreeUnits: pendingClub ? Number(pendingClub.free_units || 0) : -1
-    readonly property int pendingTotalUnits: pendingClub ? Number(pendingClub.total_units || 0) : -1
-    readonly property bool pendingAvailabilityKnown: pendingFreeUnits >= 0
-    readonly property bool pendingQueueRequired: pendingAvailabilityKnown && pendingFreeUnits <= 0
-    readonly property string pendingAvailabilityText: {
-        if (!pendingAvailabilityKnown) {
+    readonly property int totalUnits: {
+        if (!selectedClub || selectedClub.total_units === undefined ||
+                selectedClub.total_units === null) {
+            return -1
+        }
+        return Number(selectedClub.total_units)
+    }
+    readonly property bool availabilityKnown: freeUnits >= 0
+    readonly property bool queueRequired: availabilityKnown && freeUnits <= 0
+    readonly property string availabilityText: {
+        if (!availabilityKnown) {
             return qsTr("ПК: —")
         }
-        if (pendingTotalUnits <= 0) {
-            return qsTr("Свободно %1").arg(pendingFreeUnits)
+        if (totalUnits <= 0) {
+            return qsTr("Свободно %1").arg(freeUnits)
         }
-        return qsTr("%1/%2 ПК").arg(pendingFreeUnits).arg(pendingTotalUnits)
+        return qsTr("%1/%2 ПК").arg(freeUnits).arg(totalUnits)
     }
-    readonly property string pendingAvailabilityTone: {
-        if (!pendingAvailabilityKnown) {
+    readonly property string availabilityTone: {
+        if (!availabilityKnown) {
             return "neutral"
         }
-        if (pendingFreeUnits <= 0) {
+        if (freeUnits <= 0) {
             return "bad"
         }
-        if (pendingFreeUnits === 1) {
+        if (freeUnits === 1) {
             return "warn"
         }
         return "good"
     }
+
+    // "pending" is a lease the user already asked for; it is never described
+    // as the server preparing a computer.
+    readonly property string sessionStatusLabel: {
+        if (!hasSession) {
+            return ""
+        }
+        if (pending) {
+            return qsTr("Ожидает подключения")
+        }
+        return Api.sessionStatusText(status)
+    }
+
+    property bool joiningQueue: false
+    // Set when the server reports the club full after Connect; keeps the queue
+    // state visible even if the cached catalog still showed a free PC.
+    property bool queueFallback: false
+
     // An open entry for *this* club from the shared snapshot: the user must
     // see the queue action, not a second join request. An entry at another
     // club must not change this page's primary action.
-    readonly property var pendingQueueEntry: {
+    readonly property var queueEntry: {
         if (!shell || !shell.queueEntry) {
             return null
         }
@@ -121,20 +175,17 @@ LegionView {
             return null
         }
         if (entry.club_id === undefined || entry.club_id === null ||
-                !(pendingClubId > 0)) {
+                !(selectedClubId > 0)) {
             return null
         }
-        if (String(entry.club_id) !== String(pendingClubId)) {
+        if (String(entry.club_id) !== String(selectedClubId)) {
             return null
         }
         return entry
     }
-    readonly property bool pendingNeedsQueue: !startRequested &&
-                                             (pendingQueueRequired || pendingQueueEntry !== null ||
-                                              queueFallback)
-
-    readonly property bool confirmingStart: params && params.startPending === true
-                                            && !hasSession
+    readonly property bool queueNeeded: !startRequested &&
+                                       (queueRequired || queueEntry !== null ||
+                                        queueFallback)
 
     // Actual running time of the session, measured from the authoritative
     // server payload. Billing stays server-side; this is display only.
@@ -217,12 +268,12 @@ LegionView {
         if (shell) {
             shell.refreshSession()
             shell.refreshWallet()
-            if (params && params.startPending === true) {
-                // Fresh availability and an existing queue entry before the
-                // local confirmation page decides what the primary action is.
+            if (preSession) {
+                // Fresh availability and an existing queue entry decide the
+                // primary action on the no-session club panel.
                 shell.refreshQueue()
-                if (pendingClub && pendingClub.slug) {
-                    shell.refreshClub(String(pendingClub.slug), false)
+                if (selectedClub && selectedClub.slug) {
+                    shell.refreshClub(String(selectedClub.slug), false)
                 }
                 else {
                     shell.loadCatalog(false, false)
@@ -231,9 +282,11 @@ LegionView {
         }
         syncSession()
 
-        // Leaving a stale pending attempt behind would keep the provisioning
-        // panel and its spinner visible on a page that is still local.
-        if (clearStalePendingIfNeeded()) {
+        // A queue claim already created the lease; only the connect sequence
+        // is left. A pending lease opened from elsewhere is never stopped
+        // just because this page was entered.
+        startAutoConnectIfNeeded()
+        if (startRequested) {
             return
         }
 
@@ -267,11 +320,11 @@ LegionView {
     }
 
     function focusFirst() {
-        if (confirmingStart) {
+        if (preSession) {
             if (queueButton.visible) {
                 queueButton.forceActiveFocus()
             }
-            else {
+            else if (startButton.visible) {
                 startButton.forceActiveFocus()
             }
         }
@@ -298,76 +351,69 @@ LegionView {
         }
     }
 
-    // A pending lease left over from an earlier attempt must not block the
-    // local confirmation page. Stop it once; the stopped update removes the
-    // session and reveals the local panel. An active session is never stopped
-    // here, and a session created by Play on this page is never touched.
-    function clearStalePendingIfNeeded() {
-        if (!params || params.startPending !== true || playedThisPage) {
+    // The queue claim response navigated here: a pending lease already exists,
+    // so the page behaves as if "Подключиться" was pressed. Runs once and
+    // never creates a second lease.
+    function startAutoConnectIfNeeded() {
+        if (!autoConnect || autoConnectStarted || !session || status !== "pending") {
             return false
         }
-        if (startRequested || clearingPending || !session || status !== "pending") {
-            return false
-        }
-        // A connect flow that is already running is not stale.
-        if (connectPending || ComputerManager.legionConnectBusy()) {
-            return false
-        }
-        if (session.id === undefined || session.id === null) {
-            return false
-        }
-        clearingPending = true
-        clearingPendingId = String(session.id)
-        connectStage = qsTr("Завершаем предыдущую попытку…")
-        if (!Api.stopSession(api, session.id)) {
-            clearingPending = false
-            clearingPendingId = ""
-            connectStage = ""
-            return false
+        autoConnectStarted = true
+        startRequested = true
+        connectError = ""
+        connectProgress = 0
+        connectStage = qsTr("Подключаемся…")
+        // The lease may already be ready when the page opens; otherwise the
+        // start poll waits for awaiting_client.
+        var leaseState = String(session.lease_state || "")
+        if (leaseState === "awaiting_client" || leaseState === "active") {
+            startRequested = false
+            connectNow()
         }
         return true
     }
 
     function goToQueue() {
-        go("qrc:/gui/legion/QueueView.qml", { clubId: pendingClubId })
+        go("qrc:/gui/legion/QueueView.qml", { clubId: selectedClubId })
     }
 
-    // Explicit queue arrival: never called on page entry, only from the
-    // queue button or after the server reports the club full.
-    function joinQueueForPendingClub() {
+    // Explicit queue arrival: never called on page entry, only from the queue
+    // button or after the server reports the club full.
+    function joinQueueForClub() {
         if (joiningQueue || startRequested) {
             return
         }
-        if (pendingQueueEntry !== null) {
+        if (queueEntry !== null) {
             goToQueue()
             return
         }
-        if (!(pendingClubId > 0)) {
+        if (!(selectedClubId > 0)) {
             showError("offline", "", "queue_join")
             return
         }
         clearError()
         joiningQueue = true
-        if (!Api.joinQueue(api, pendingClubId)) {
+        if (!Api.joinQueue(api, selectedClubId)) {
             joiningQueue = false
             showError("offline", "", "queue_join")
         }
     }
 
-    function startPendingSession() {
-        if (startRequested || joiningQueue || !(pendingClubId > 0)) {
+    // First and only lease request on this page. A queue claim never reaches
+    // here; it goes through startAutoConnectIfNeeded instead.
+    function startSessionFromClub() {
+        if (startRequested || joiningQueue || !(selectedClubId > 0)) {
             return
         }
-        if (pendingNeedsQueue) {
-            joinQueueForPendingClub()
+        if (queueNeeded) {
+            joinQueueForClub()
             return
         }
-        playedThisPage = true
         startRequested = true
         connectError = ""
         connectProgress = 0
-        connectStage = qsTr("Готовим компьютер…")
-        if (!Api.startSession(api, pendingClubId)) {
+        connectStage = qsTr("Подключаемся…")
+        if (!Api.startSession(api, selectedClubId)) {
             startRequested = false
             connectStage = ""
             showError("offline", "")
@@ -428,23 +474,10 @@ LegionView {
         ignoreUnknownSignals: true
         function onSessionChanged() {
             sessionView.syncSession()
-            if (sessionView.clearingPending &&
-                    (!sessionView.session ||
-                     String(sessionView.session.status || "") !== "pending")) {
-                // The stale lease is gone (or changed state) without a stop
-                // reply arriving on this page.
-                sessionView.clearingPending = false
-                sessionView.clearingPendingId = ""
-                sessionView.connectStage = ""
-            }
-            if (!sessionView.playedThisPage) {
-                // A read that started before Play can land with an old pending
-                // lease; clear it the same way activate() does.
-                sessionView.clearStalePendingIfNeeded()
-            }
+            sessionView.startAutoConnectIfNeeded()
             if (sessionView.startRequested && sessionView.session) {
-                // The Play request created the lease. Wait for NetBird to move
-                // it to awaiting_client, then start the normal connect
+                // The Connect request created the lease. Wait for NetBird to
+                // move it to awaiting_client, then start the normal connect
                 // sequence inside the same loading flow.
                 var leaseState = String(sessionView.session.lease_state || "")
                 if (leaseState === "awaiting_client" || leaseState === "active") {
@@ -469,9 +502,9 @@ LegionView {
         function onCatalogChanged() {
             // Force the availability badge and the queue fallback to
             // re-evaluate when the shared catalog is refreshed.
-            sessionView.pendingCatalogTick += 1
-            if (sessionView.pendingFreeUnits > 0) {
-                // Capacity came back: restore the local Play state.
+            sessionView.catalogTick += 1
+            if (sessionView.freeUnits > 0) {
+                // Capacity came back: restore the connect state.
                 sessionView.queueFallback = false
             }
         }
@@ -484,11 +517,6 @@ LegionView {
         function onResponse(op, data) {
             if (op === "session_stop") {
                 sessionView.stopping = false
-                if (sessionView.clearingPendingId.length > 0) {
-                    sessionView.clearingPending = false
-                    sessionView.clearingPendingId = ""
-                    sessionView.connectStage = ""
-                }
                 ComputerManager.stopLegionConnect()
                 sessionView.summaryVisible = true
                 if (sessionView.shell) {
@@ -518,8 +546,6 @@ LegionView {
         function onFailed(op, code, message) {
             if (op === "session_stop") {
                 sessionView.stopping = false
-                sessionView.clearingPending = false
-                sessionView.clearingPendingId = ""
                 sessionView.connectStage = ""
                 sessionView.showError(code, message, op)
                 if (sessionView.shell) {
@@ -542,7 +568,7 @@ LegionView {
                     // Send the user to the queue instead of a dead error.
                     sessionView.queueFallback = true
                     sessionView.clearError()
-                    sessionView.joinQueueForPendingClub()
+                    sessionView.joinQueueForClub()
                 }
                 else {
                     sessionView.showError(code, message, op)
@@ -645,9 +671,9 @@ LegionView {
         }
     }
 
-    // While the Play request is preparing the lease, poll the authoritative
-    // session until NetBird reaches awaiting_client. The timer stops as soon
-    // as the connect sequence starts.
+    // While the Connect request is preparing the lease, poll the
+    // authoritative session until NetBird reaches awaiting_client. The timer
+    // stops as soon as the connect sequence starts.
     Timer {
         interval: 2000
         repeat: true
@@ -684,9 +710,9 @@ LegionView {
         anchors.margins: Theme.spaceXl
         title: qsTr("Сессия")
         subtitle: sessionView.hasSession
-                  ? qsTr("%1 · %2").arg(sessionView.clubName).arg(Api.sessionStatusText(sessionView.status))
-                  : (sessionView.confirmingStart
-                     ? qsTr("Подтверждение запуска")
+                  ? qsTr("%1 · %2").arg(sessionView.clubName).arg(sessionView.sessionStatusLabel)
+                  : (sessionView.preSession
+                     ? qsTr("%1 · %2").arg(sessionView.clubName).arg(sessionView.availabilityText)
                      : qsTr("Нет активной сессии"))
     }
 
@@ -708,7 +734,7 @@ LegionView {
             NeonFrame {
                 width: parent.width
                 height: 220
-                visible: !sessionView.hasSession && !sessionView.confirmingStart
+                visible: !sessionView.hasSession && !sessionView.preSession
                 highlighted: true
                 flicker: true
 
@@ -723,23 +749,25 @@ LegionView {
                 }
             }
 
-            // ---- pre-session confirmation --------------------------------
+            // ---- pre-session club panel ---------------------------------
+            // The club was selected on the previous page; no lease exists
+            // until "Подключиться" is pressed.
             NeonFrame {
                 width: parent.width
-                height: startConfirmColumn.implicitHeight + Theme.spaceXl * 2
-                visible: sessionView.confirmingStart
+                height: preSessionColumn.implicitHeight + Theme.spaceXl * 2
+                visible: sessionView.preSession
                 highlighted: true
                 flicker: true
 
                 ColumnLayout {
-                    id: startConfirmColumn
+                    id: preSessionColumn
                     anchors.fill: parent
                     anchors.margins: Theme.spaceXl
                     spacing: Theme.spaceL
 
                     Label {
                         Layout.fillWidth: true
-                        text: sessionView.pendingClubName
+                        text: sessionView.clubName
                         color: Theme.text
                         font.pointSize: Theme.fontHero
                         font.bold: true
@@ -751,15 +779,16 @@ LegionView {
                         spacing: Theme.spaceM
 
                         StatusPill {
-                            visible: sessionView.pendingAvailabilityKnown
-                            text: sessionView.pendingAvailabilityText
-                            tone: sessionView.pendingAvailabilityTone
+                            text: sessionView.availabilityText
+                            tone: sessionView.availabilityTone
                         }
 
                         Label {
                             Layout.fillWidth: true
-                            text: qsTr("Ожидаем вашего решения")
-                            color: Theme.text
+                            text: sessionView.queueRequired
+                                  ? qsTr("Свободных ПК нет")
+                                  : qsTr("Можно подключиться")
+                            color: sessionView.queueRequired ? Theme.warning : Theme.text
                             font.pointSize: Theme.fontTitle
                             font.bold: true
                             wrapMode: Text.Wrap
@@ -768,19 +797,10 @@ LegionView {
 
                     Label {
                         Layout.fillWidth: true
-                        text: qsTr("Компьютер не занимается до нажатия «Играть».")
+                        text: qsTr("Компьютер занимается после нажатия «Подключиться».")
                         color: Theme.textMuted
                         font.pointSize: Theme.fontBody
                         wrapMode: Text.Wrap
-                    }
-
-                    ErrorBanner {
-                        Layout.fillWidth: true
-                        visible: sessionView.hasInlineError
-                        tone: sessionView.errorTone
-                        text: sessionView.errorText
-                        detail: sessionView.serverError
-                        canRetry: false
                     }
 
                     RowLayout {
@@ -791,8 +811,8 @@ LegionView {
                             spacing: 0
 
                             Label {
-                                text: sessionView.pendingMinutes >= 0
-                                      ? qsTr("%1 мин").arg(sessionView.pendingMinutes)
+                                text: sessionView.selectedMinutes >= 0
+                                      ? qsTr("%1 мин").arg(sessionView.selectedMinutes)
                                       : "—"
                                 color: Theme.text
                                 font.pointSize: Theme.fontIcon
@@ -810,8 +830,8 @@ LegionView {
                             spacing: 0
 
                             Label {
-                                text: Theme.money(sessionView.pendingBalance)
-                                color: sessionView.pendingBalance > 0 ? Theme.text : Theme.warning
+                                text: Theme.money(sessionView.selectedBalance)
+                                color: sessionView.selectedBalance > 0 ? Theme.text : Theme.warning
                                 font.pointSize: Theme.fontHeader
                                 font.bold: true
                             }
@@ -826,16 +846,16 @@ LegionView {
                         Item { Layout.fillWidth: true }
                     }
 
-                    // No PC left while the user is still deciding: keep the
-                    // local page, but make the queue the explicit next step.
+                    // No PC left: keep the panel, make the queue the explicit
+                    // next step.
                     ColumnLayout {
                         Layout.fillWidth: true
-                        visible: sessionView.pendingNeedsQueue
+                        visible: sessionView.queueNeeded
                         spacing: Theme.spaceS
 
                         Label {
                             Layout.fillWidth: true
-                            text: sessionView.pendingQueueEntry !== null
+                            text: sessionView.queueEntry !== null
                                   ? qsTr("Вы уже в очереди. Слот резервируется при подключении.")
                                   : qsTr("Свободных ПК нет. Встаньте в очередь — место резервируется только при подключении.")
                             color: Theme.warning
@@ -844,56 +864,13 @@ LegionView {
                         }
                     }
 
-                    ColumnLayout {
+                    ErrorBanner {
                         Layout.fillWidth: true
-                        visible: sessionView.startRequested
-                        spacing: Theme.spaceS
-
-                        RowLayout {
-                            spacing: Theme.spaceM
-
-                            BusyIndicator {
-                                running: visible
-                                visible: sessionView.startRequested
-                                Layout.preferredWidth: 28
-                                Layout.preferredHeight: 28
-                            }
-
-                            Label {
-                                Layout.fillWidth: true
-                                text: sessionView.connectStage.length > 0
-                                      ? sessionView.connectStage
-                                      : qsTr("Готовим компьютер…")
-                                color: Theme.text
-                                font.pointSize: Theme.fontBody
-                                wrapMode: Text.Wrap
-                            }
-                        }
-
-                        Rectangle {
-                            Layout.fillWidth: true
-                            height: 8
-                            radius: 4
-                            color: Theme.panelAlt
-                            border.width: 1
-                            border.color: Theme.lineStrong
-
-                            Rectangle {
-                                width: parent.width * Math.max(0, Math.min(100, sessionView.connectProgress)) / 100
-                                height: parent.height
-                                radius: 4
-                                color: Theme.accent
-                            }
-                        }
-
-                        Label {
-                            Layout.fillWidth: true
-                            text: qsTr("Бронируем ПК, готовим NetBird и Sunshine. После подключения откроется " +
-                                       "список игр клуба.")
-                            color: Theme.textMuted
-                            font.pointSize: Theme.fontSmall
-                            wrapMode: Text.Wrap
-                        }
+                        visible: sessionView.hasInlineError
+                        tone: sessionView.errorTone
+                        text: sessionView.errorText
+                        detail: sessionView.serverError
+                        canRetry: false
                     }
 
                     RowLayout {
@@ -903,28 +880,28 @@ LegionView {
                         LegionButton {
                             id: startButton
                             kind: "primary"
-                            visible: !sessionView.pendingNeedsQueue
-                            text: qsTr("Играть")
+                            visible: !sessionView.queueNeeded
+                            text: qsTr("Подключиться")
                             enabled: !sessionView.startRequested && !sessionView.serverBusy
-                            onClicked: sessionView.startPendingSession()
+                            onClicked: sessionView.startSessionFromClub()
                         }
 
                         LegionButton {
                             id: queueButton
                             kind: "primary"
-                            visible: sessionView.pendingNeedsQueue
+                            visible: sessionView.queueNeeded
                             enabled: !sessionView.joiningQueue && !sessionView.serverBusy
-                            text: sessionView.pendingQueueEntry !== null
+                            text: sessionView.queueEntry !== null
                                   ? qsTr("К очереди")
                                   : (sessionView.joiningQueue
                                      ? qsTr("Встаём в очередь…")
                                      : qsTr("Встать в очередь"))
                             onClicked: {
-                                if (sessionView.pendingQueueEntry !== null) {
+                                if (sessionView.queueEntry !== null) {
                                     sessionView.goToQueue()
                                 }
                                 else {
-                                    sessionView.joinQueueForPendingClub()
+                                    sessionView.joinQueueForClub()
                                 }
                             }
                         }
@@ -967,7 +944,7 @@ LegionView {
                         }
 
                         StatusPill {
-                            text: Api.sessionStatusText(sessionView.status)
+                            text: sessionView.sessionStatusLabel
                             tone: Api.sessionTone(sessionView.status)
                         }
                     }
@@ -1034,48 +1011,33 @@ LegionView {
                         Item { Layout.fillWidth: true }
                     }
 
-                    // Provisioning
+                    // Pending lease and connect progress share one block: the
+                    // page never claims to be preparing a computer. The bar is
+                    // driven by the existing connect flow.
                     ColumnLayout {
                         Layout.fillWidth: true
-                        visible: sessionView.pending
+                        visible: sessionView.pending || sessionView.connecting
                         spacing: Theme.spaceS
 
                         RowLayout {
+                            Layout.fillWidth: true
                             spacing: Theme.spaceM
 
-                            BusyIndicator {
-                                running: visible
-                                visible: sessionView.pending && !sessionView.connecting &&
-                                         !sessionView.clearingPending
-                                Layout.preferredWidth: 28
-                                Layout.preferredHeight: 28
+                            StatusPill {
+                                visible: sessionView.availabilityKnown
+                                text: sessionView.availabilityText
+                                tone: sessionView.availabilityTone
                             }
 
                             Label {
                                 Layout.fillWidth: true
-                                text: sessionView.clearingPending
-                                      ? qsTr("Завершаем предыдущую попытку…")
-                                      : qsTr("Готовим компьютер. Обычно это занимает до минуты.")
+                                text: sessionView.connectStage.length > 0
+                                      ? sessionView.connectStage
+                                      : qsTr("Подключаемся…")
                                 color: Theme.text
                                 font.pointSize: Theme.fontBody
                                 wrapMode: Text.Wrap
                             }
-                        }
-                    }
-
-                    // Connecting progress
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        visible: sessionView.connecting
-                        spacing: Theme.spaceS
-
-                        Label {
-                            Layout.fillWidth: true
-                            text: sessionView.connectStage.length > 0
-                                  ? sessionView.connectStage
-                                  : qsTr("Подключаемся…")
-                            color: Theme.text
-                            font.pointSize: Theme.fontBody
                         }
 
                         Rectangle {
@@ -1163,7 +1125,8 @@ LegionView {
                             id: connectButton
                             kind: "primary"
                             visible: sessionView.disconnected || sessionView.pending
-                            enabled: !sessionView.connecting && !sessionView.stopping
+                            enabled: !sessionView.connecting && !sessionView.stopping &&
+                                     !sessionView.startRequested
                             focus: visible
                             text: sessionView.disconnected ? qsTr("Подключиться снова")
                                                            : qsTr("Подключиться")
