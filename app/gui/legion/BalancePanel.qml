@@ -28,7 +28,7 @@ NeonFrame {
             Label {
                 text: panel.clubName.length > 0 ? panel.clubName : panel.title
                 color: Theme.textMuted
-                font.pointSize: Theme.fontSmall
+                font.pointSize: Theme.fontBody
                 elide: Text.ElideRight
                 Layout.fillWidth: true
             }

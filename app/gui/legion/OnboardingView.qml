@@ -382,13 +382,22 @@ LegionView {
                     }
 
                     LegionButton {
+                        id: siteLink
                         Layout.alignment: Qt.AlignLeft
                         kind: "ghost"
                         compact: true
                         text: qsTr("Открыть сайт legiongames.ru")
                         background: Rectangle {
+                            radius: Theme.radiusM
                             color: Theme.bg
-                            border.width: 0
+                            border.width: 1
+                            border.color: siteLink.hovered ? Theme.accent : "transparent"
+                            Behavior on border.color {
+                                ColorAnimation {
+                                    duration: 180
+                                    easing.type: Easing.OutCubic
+                                }
+                            }
                         }
                         onClicked: onboarding.openUrl("https://legiongames.ru/")
                     }

@@ -262,7 +262,8 @@ LegionView {
                                 return qsTr("Выберите клуб, чтобы начать")
                             }
                             color: Theme.text
-                            font.pointSize: Theme.fontHeader
+                            font.pointSize: home.session !== null
+                                             ? Theme.fontHero : Theme.fontHeader
                             font.bold: true
                             elide: Text.ElideRight
                         }
@@ -310,11 +311,15 @@ LegionView {
                                 spacing: 2
 
                                 Label {
-                                    text: home.session && home.session.pc && home.session.pc.name
-                                          ? qsTr("Компьютер: %1").arg(home.session.pc.name)
-                                          : qsTr("Компьютер готовится")
+                                    text: home.session
+                                          ? qsTr("Баланс клуба: %1")
+                                                .arg(Theme.money(Api.balanceFor(
+                                                         home.wallet,
+                                                         home.session.club_id)))
+                                          : ""
                                     color: Theme.text
-                                    font.pointSize: Theme.fontBody
+                                    font.pointSize: Theme.fontSubtitle
+                                    font.bold: true
                                 }
 
                                 Label {
@@ -599,7 +604,7 @@ LegionView {
                                 Layout.fillWidth: true
                                 text: qsTr("Кошелёк по клубам")
                                 color: Theme.textMuted
-                                font.pointSize: Theme.fontSmall
+                                font.pointSize: Theme.fontBody
                             }
 
                             LegionButton {
@@ -623,7 +628,7 @@ LegionView {
                                           ? modelData.club.name
                                           : home.clubLabel(modelData.club_id)
                                     color: Theme.text
-                                    font.pointSize: Theme.fontSmall
+                                    font.pointSize: Theme.fontBody
                                     elide: Text.ElideRight
                                 }
 
@@ -634,7 +639,7 @@ LegionView {
                                         Layout.alignment: Qt.AlignRight
                                         text: Theme.money(Api.clubMain(modelData))
                                         color: Api.clubMain(modelData) > 0 ? Theme.text : Theme.warning
-                                        font.pointSize: Theme.fontSmall
+                                        font.pointSize: Theme.fontBody
                                         font.bold: true
                                     }
 
@@ -643,7 +648,7 @@ LegionView {
                                         visible: Api.clubBonus(modelData) > 0
                                         text: qsTr("+ бонус %1").arg(Theme.money(Api.clubBonus(modelData)))
                                         color: Theme.success
-                                        font.pointSize: Theme.fontSmall
+                                        font.pointSize: Theme.fontBody
                                     }
                                 }
                             }
@@ -678,7 +683,7 @@ LegionView {
                             Layout.fillWidth: true
                             text: qsTr("Серия дней")
                             color: Theme.textMuted
-                            font.pointSize: Theme.fontSmall
+                            font.pointSize: Theme.fontBody
                         }
 
                         Label {
@@ -696,7 +701,7 @@ LegionView {
                             Layout.fillWidth: true
                             text: qsTr("Лучшая: %1").arg(Number(home.streak.longest || 0))
                             color: Theme.textMuted
-                            font.pointSize: Theme.fontSmall
+                            font.pointSize: Theme.fontBody
                         }
 
                         Label {
@@ -705,7 +710,7 @@ LegionView {
                                   ? qsTr("Сегодня уже играли")
                                   : qsTr("Сегодня ещё не играли")
                             color: home.streak.today_connected === true ? Theme.success : Theme.textDim
-                            font.pointSize: Theme.fontSmall
+                            font.pointSize: Theme.fontBody
                             wrapMode: Text.Wrap
                         }
 

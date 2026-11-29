@@ -39,20 +39,6 @@ LegionView {
     readonly property string pcName: session && session.pc && session.pc.name
                                      ? String(session.pc.name) : qsTr("Компьютер")
     readonly property var walletRow: session && shell ? shell.walletFor(session.club_id) : null
-    readonly property string pcLabel: {
-        if (!session || !session.pc) {
-            return qsTr("Компьютер: готовится")
-        }
-        if (session.pc.pc_number !== undefined &&
-                session.pc.pc_number !== null &&
-                String(session.pc.pc_number).length > 0) {
-            return qsTr("Компьютер: ПК №%1").arg(session.pc.pc_number)
-        }
-        if (session.pc.ip) {
-            return qsTr("Компьютер: %1").arg(session.pc.ip)
-        }
-        return qsTr("Компьютер: готовится")
-    }
 
     // Active-session estimate: wallet minutes from the server, capped by the
     // club's closing time when the lease has one. The server remains
@@ -498,18 +484,13 @@ LegionView {
                             spacing: Theme.spaceXs
 
                             Label {
-                                text: sessionView.pcLabel
-                                color: Theme.text
-                                font.pointSize: Theme.fontBody
-                            }
-
-                            Label {
                                 visible: sessionView.walletRow !== null
                                 text: sessionView.walletRow
                                       ? qsTr("Баланс клуба: %1").arg(Theme.money(sessionView.walletRow.balance))
                                       : ""
-                                color: Theme.textMuted
-                                font.pointSize: Theme.fontSmall
+                                color: Theme.text
+                                font.pointSize: Theme.fontSubtitle
+                                font.bold: true
                             }
                         }
 
