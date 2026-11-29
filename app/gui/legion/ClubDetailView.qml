@@ -467,13 +467,75 @@ LegionView {
                     }
                 }
 
-                BalancePanel {
+                Column {
                     width: parent.width * 0.42 - Theme.spaceL
-                    height: infoColumn.implicitHeight + Theme.spaceXl * 2
-                    clubName: qsTr("Баланс для этого клуба")
-                    balance: detail.balance
-                    bonus: detail.walletRow ? detail.walletRow.bonus : "0"
-                    minutes: detail.walletRow ? Number(detail.walletRow.minutes || 0) : -1
+                    spacing: Theme.spaceS
+
+                    NeonFrame {
+                        width: parent.width
+                        height: balanceColumn.implicitHeight + Theme.spaceXl * 2
+
+                        ColumnLayout {
+                            id: balanceColumn
+                            anchors.fill: parent
+                            anchors.margins: Theme.spaceXl
+                            spacing: 2
+
+                            Label {
+                                Layout.fillWidth: true
+                                text: qsTr("Баланс для этого клуба")
+                                color: Theme.textMuted
+                                font.pointSize: Theme.fontBody
+                                elide: Text.ElideRight
+                            }
+
+                            Label {
+                                text: Theme.money(detail.balance)
+                                color: Number(detail.balance) > 0 ? Theme.text : Theme.warning
+                                font.pointSize: Theme.fontHeader
+                                font.bold: true
+                            }
+
+                            Label {
+                                Layout.fillWidth: true
+                                visible: Number(detail.walletRow ? detail.walletRow.bonus : 0) > 0
+                                text: qsTr("+ бонус %1").arg(Theme.money(detail.walletRow
+                                                                        ? detail.walletRow.bonus : 0))
+                                color: Theme.success
+                                font.pointSize: Theme.fontSmall
+                                wrapMode: Text.Wrap
+                            }
+                        }
+                    }
+
+                    NeonFrame {
+                        width: parent.width
+                        height: minutesColumn.implicitHeight + Theme.spaceXl * 2
+
+                        ColumnLayout {
+                            id: minutesColumn
+                            anchors.fill: parent
+                            anchors.margins: Theme.spaceXl
+                            spacing: 2
+
+                            Label {
+                                Layout.fillWidth: true
+                                text: qsTr("Ожидаемое время")
+                                color: Theme.textMuted
+                                font.pointSize: Theme.fontBody
+                                elide: Text.ElideRight
+                            }
+
+                            Label {
+                                text: detail.walletRow && Number(detail.walletRow.minutes) >= 0
+                                      ? qsTr("%1 мин").arg(Number(detail.walletRow.minutes))
+                                      : "—"
+                                color: Theme.text
+                                font.pointSize: Theme.fontHeader
+                                font.bold: true
+                            }
+                        }
+                    }
                 }
             }
 
