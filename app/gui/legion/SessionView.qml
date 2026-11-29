@@ -26,6 +26,7 @@ LegionView {
     property bool pendingStreamLaunch: false
     // Bumped by a slow timer only so elapsedSeconds re-evaluates.
     property int elapsedTick: 0
+    property bool startRequested: false
     property ComputerModel computerModel: createModel()
 
     readonly property var session: shell ? shell.session : null
@@ -40,6 +41,24 @@ LegionView {
     readonly property string pcName: session && session.pc && session.pc.name
                                      ? String(session.pc.name) : qsTr("Компьютер")
     readonly property var walletRow: session && shell ? shell.walletFor(session.club_id) : null
+
+    // Pre-session confirmation. The club page navigates here with an intent;
+    // no lease exists and no PC is claimed until the user presses Play.
+    readonly property int pendingClubId: params && params.clubId !== undefined
+                                         ? Number(params.clubId) : -1
+    readonly property string pendingClubName: params && params.name
+                                               ? String(params.name)
+                                               : (shell && pendingClubId > 0
+                                                  ? shell.clubName(pendingClubId)
+                                                  : qsTr("Клуб"))
+    readonly property var pendingWalletRow: shell && pendingClubId > 0
+                                             ? shell.walletFor(pendingClubId) : null
+    readonly property int pendingMinutes: pendingWalletRow
+                                          ? Number(pendingWalletRow.minutes || 0) : -1
+    readonly property real pendingBalance: pendingWalletRow
+                                           ? Number(pendingWalletRow.balance || 0) : 0
+    readonly property bool confirmingStart: params && params.startPending === true
+                                            && !hasSession
 
     // Actual running time of the session, measured from the authoritative
     // server payload. Billing stays server-side; this is display only.
@@ -151,7 +170,10 @@ LegionView {
     }
 
     function focusFirst() {
-        if (playButton.visible) {
+        if (confirmingStart) {
+            startButton.forceActiveFocus()
+        }
+        else if (playButton.visible) {
             playButton.forceActiveFocus()
         }
         else if (connectButton.visible) {
@@ -171,6 +193,21 @@ LegionView {
         if (String(session.id) !== trackedSessionId) {
             trackedSessionId = String(session.id)
             remaining = Number(session.remaining_seconds || 0)
+        }
+    }
+
+    function startPendingSession() {
+        if (startRequested || pendingClubId <= 0) {
+            return
+        }
+        startRequested = true
+        connectError = ""
+        connectProgress = 0
+        connectStage = qsTr("Готовим компьютер…")
+        if (!Api.startSession(api, pendingClubId)) {
+            startRequested = false
+            connectStage = ""
+            showError("offline", "")
         }
     }
 
@@ -228,6 +265,20 @@ LegionView {
         ignoreUnknownSignals: true
         function onSessionChanged() {
             sessionView.syncSession()
+            if (sessionView.startRequested && sessionView.session) {
+                // The Play request created the lease. Wait for NetBird to move
+                // it to awaiting_client, then start the normal connect
+                // sequence inside the same loading flow.
+                var leaseState = String(sessionView.session.lease_state || "")
+                if (leaseState === "awaiting_client" || leaseState === "active") {
+                    sessionView.startRequested = false
+                    sessionView.connectNow()
+                }
+                else if (leaseState === "failed" || leaseState === "closed" ||
+                         leaseState === "draining" || leaseState === "cleaning") {
+                    sessionView.startRequested = false
+                }
+            }
             if (sessionView.finished) {
                 sessionView.summaryVisible = true
             }
@@ -282,6 +333,12 @@ LegionView {
                 sessionView.connectStage = ""
                 // connect_material_consumed is handled by LegionShell: it
                 // clears the material and ends the unusable lease.
+                sessionView.showError(code, message, op)
+            }
+            else if (op === "session_start") {
+                sessionView.startRequested = false
+                sessionView.connecting = false
+                sessionView.connectStage = ""
                 sessionView.showError(code, message, op)
             }
             else if (op === "session_reconnect" || op === "session_current") {
@@ -364,15 +421,19 @@ LegionView {
         onTriggered: sessionView.elapsedTick++
     }
 
-    // Pending sessions must not spin forever without an explanation.
-    property int pendingSeconds: 0
+    // While the Play request is preparing the lease, poll the authoritative
+    // session until NetBird reaches awaiting_client. The timer stops as soon
+    // as the connect sequence starts.
     Timer {
-        interval: 1000
+        interval: 2000
         repeat: true
-        running: sessionView.pending
-        onTriggered: sessionView.pendingSeconds = sessionView.pendingSeconds + 1
+        running: sessionView.startRequested && sessionView.session !== null
+        onTriggered: {
+            if (sessionView.shell) {
+                sessionView.shell.refreshSession(true)
+            }
+        }
     }
-    onStatusChanged: pendingSeconds = 0
 
     PageHeader {
         id: header
@@ -383,7 +444,9 @@ LegionView {
         title: qsTr("Сессия")
         subtitle: sessionView.hasSession
                   ? qsTr("%1 · %2").arg(sessionView.clubName).arg(Api.sessionStatusText(sessionView.status))
-                  : qsTr("Нет активной сессии")
+                  : (sessionView.confirmingStart
+                     ? qsTr("Подтверждение запуска")
+                     : qsTr("Нет активной сессии"))
     }
 
     LegionScrollView {
@@ -404,7 +467,7 @@ LegionView {
             NeonFrame {
                 width: parent.width
                 height: 220
-                visible: !sessionView.hasSession
+                visible: !sessionView.hasSession && !sessionView.confirmingStart
                 highlighted: true
                 flicker: true
 
@@ -416,6 +479,164 @@ LegionView {
                                "Время начнёт списываться после запуска.")
                     actionText: qsTr("Выбрать клуб")
                     onAction: sessionView.goSection("clubs")
+                }
+            }
+
+            // ---- pre-session confirmation --------------------------------
+            NeonFrame {
+                width: parent.width
+                height: startConfirmColumn.implicitHeight + Theme.spaceXl * 2
+                visible: sessionView.confirmingStart
+                highlighted: true
+                flicker: true
+
+                ColumnLayout {
+                    id: startConfirmColumn
+                    anchors.fill: parent
+                    anchors.margins: Theme.spaceXl
+                    spacing: Theme.spaceL
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: sessionView.pendingClubName
+                        color: Theme.text
+                        font.pointSize: Theme.fontHero
+                        font.bold: true
+                        elide: Text.ElideRight
+                    }
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("Проверьте баланс и ожидаемое время. Компьютер не занимается до нажатия «Играть».")
+                        color: Theme.textMuted
+                        font.pointSize: Theme.fontBody
+                        wrapMode: Text.Wrap
+                    }
+
+                    ErrorBanner {
+                        Layout.fillWidth: true
+                        visible: sessionView.hasInlineError
+                        tone: sessionView.errorTone
+                        text: sessionView.errorText
+                        detail: sessionView.serverError
+                        canRetry: false
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: Theme.spaceXxl
+
+                        ColumnLayout {
+                            spacing: 0
+
+                            Label {
+                                text: sessionView.pendingMinutes >= 0
+                                      ? qsTr("%1 мин").arg(sessionView.pendingMinutes)
+                                      : "—"
+                                color: Theme.text
+                                font.pointSize: Theme.fontIcon
+                                font.bold: true
+                            }
+
+                            Label {
+                                text: qsTr("ожидаемое время")
+                                color: Theme.textMuted
+                                font.pointSize: Theme.fontSmall
+                            }
+                        }
+
+                        ColumnLayout {
+                            spacing: 0
+
+                            Label {
+                                text: Theme.money(sessionView.pendingBalance)
+                                color: sessionView.pendingBalance > 0 ? Theme.text : Theme.warning
+                                font.pointSize: Theme.fontHeader
+                                font.bold: true
+                            }
+
+                            Label {
+                                text: qsTr("баланс клуба")
+                                color: Theme.textMuted
+                                font.pointSize: Theme.fontSmall
+                            }
+                        }
+
+                        Item { Layout.fillWidth: true }
+                    }
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        visible: sessionView.startRequested
+                        spacing: Theme.spaceS
+
+                        RowLayout {
+                            spacing: Theme.spaceM
+
+                            BusyIndicator {
+                                running: visible
+                                visible: sessionView.startRequested
+                                Layout.preferredWidth: 28
+                                Layout.preferredHeight: 28
+                            }
+
+                            Label {
+                                Layout.fillWidth: true
+                                text: sessionView.connectStage.length > 0
+                                      ? sessionView.connectStage
+                                      : qsTr("Готовим компьютер…")
+                                color: Theme.text
+                                font.pointSize: Theme.fontBody
+                                wrapMode: Text.Wrap
+                            }
+                        }
+
+                        Rectangle {
+                            Layout.fillWidth: true
+                            height: 8
+                            radius: 4
+                            color: Theme.panelAlt
+                            border.width: 1
+                            border.color: Theme.lineStrong
+
+                            Rectangle {
+                                width: parent.width * Math.max(0, Math.min(100, sessionView.connectProgress)) / 100
+                                height: parent.height
+                                radius: 4
+                                color: Theme.accent
+                            }
+                        }
+
+                        Label {
+                            Layout.fillWidth: true
+                            text: qsTr("Бронируем ПК, готовим NetBird и Sunshine. После подключения откроется " +
+                                       "список игр клуба.")
+                            color: Theme.textMuted
+                            font.pointSize: Theme.fontSmall
+                            wrapMode: Text.Wrap
+                        }
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: Theme.spaceM
+
+                        LegionButton {
+                            id: startButton
+                            kind: "primary"
+                            text: qsTr("Играть")
+                            enabled: !sessionView.startRequested
+                            onClicked: sessionView.startPendingSession()
+                        }
+
+                        LegionButton {
+                            kind: "secondary"
+                            text: qsTr("Отмена")
+                            onClicked: sessionView.goSection("clubs")
+                        }
+
+                        Item { Layout.fillWidth: true }
+                    }
                 }
             }
 
@@ -470,7 +691,9 @@ LegionView {
                             Label {
                                 text: sessionView.active
                                       ? qsTr("идёт с начала сессии")
-                                      : qsTr("осталось по данным сервера")
+                                      : (sessionView.pending
+                                         ? qsTr("ожидаемое время")
+                                         : qsTr("осталось по данным сервера"))
                                 color: Theme.textMuted
                                 font.pointSize: Theme.fontSmall
                             }
@@ -516,15 +739,6 @@ LegionView {
                                 font.pointSize: Theme.fontBody
                                 wrapMode: Text.Wrap
                             }
-                        }
-
-                        Label {
-                            Layout.fillWidth: true
-                            visible: sessionView.pendingSeconds > 120
-                            text: qsTr("Компьютер долго не отвечает. Попробуйте повторить или завершите сессию.")
-                            color: Theme.warning
-                            font.pointSize: Theme.fontSmall
-                            wrapMode: Text.Wrap
                         }
                     }
 

@@ -128,11 +128,14 @@ LegionView {
             return
         }
         clearError()
-        starting = true
-        if (!Api.startSession(api, clubId)) {
-            starting = false
-            showError("offline", "")
-        }
+        // Do not create or book a lease here. The session page shows the
+        // balance and expected time and calls POST /sessions only when the
+        // user presses Play, so no PC is claimed before confirmation.
+        detail.go("qrc:/gui/legion/SessionView.qml", {
+            clubId: clubId,
+            name: clubName,
+            startPending: true
+        })
     }
 
     function joinQueue() {
@@ -171,10 +174,6 @@ LegionView {
                     detail.detailUpdatedAt = new Date().toISOString()
                 }
             }
-            else if (op === "session_start") {
-                detail.starting = false
-                detail.go("qrc:/gui/legion/SessionView.qml", {})
-            }
             else if (op === "queue_join") {
                 detail.joining = false
                 detail.go("qrc:/gui/legion/QueueView.qml", {})
@@ -182,7 +181,7 @@ LegionView {
         }
 
         function onFailed(op, code, message) {
-            if (op === "club" || op === "session_start" || op === "queue_join") {
+            if (op === "club" || op === "queue_join") {
                 detail.starting = false
                 detail.joining = false
                 detail.showError(code, message, op)
