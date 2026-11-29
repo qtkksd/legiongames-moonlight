@@ -1198,7 +1198,10 @@ Item {
 
                     Loader {
                         id: pageLoader
-                        anchors.fill: parent
+                        anchors.top: parent.top
+                        anchors.bottom: parent.bottom
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        width: Math.min(parent.width, Theme.contentMaxWidth)
                         source: shell.pageSource
                         onLoaded: shell.wirePage(item, false)
                     }

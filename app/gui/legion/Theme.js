@@ -61,6 +61,10 @@ var fontHero = 30
 var fontDisplay = 40
 var fontIcon = 44
 
+// Maximum width of the product content column on wide desktop windows. The
+// shell centers the page inside the remaining space; the rail stays fixed.
+var contentMaxWidth = 1240
+
 // Semantic aliases: use these in page/card code so a future scale change does
 // not require touching every view.
 var fontCardTitle = fontSubtitle
