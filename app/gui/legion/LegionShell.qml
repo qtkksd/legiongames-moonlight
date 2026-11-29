@@ -387,14 +387,63 @@ Item {
     }
 
     // Foreground reconciliation: a minimized, background or unfocused window
-    // keeps the last snapshots. Re-read with the normal TTL guards instead of
-    // adding another global polling timer.
+    // keeps the last snapshots. Re-read with the normal TTL guards.
     function refreshOnResume() {
         if (mode !== "app") {
             return
         }
         refreshAll(false)
         refreshAccountModels(false)
+    }
+
+    // Visible-page refresh. One timer owns the cadence; QueryStore still owns
+    // the TTLs and in-flight guards. Streaming hides the window, so no polling
+    // runs while the user is in a stream.
+    function refreshVisibleData() {
+        if (mode !== "app" || !windowVisible || appState === "offline") {
+            return
+        }
+
+        refreshSession(false)
+
+        if (section === "home") {
+            loadCatalog(false, false)
+            refreshWallet(false)
+            refreshGamification(false)
+            if (queueEntry !== null) {
+                refreshQueue(false)
+            }
+        }
+        else if (section === "clubs") {
+            if (pageSource.indexOf("ClubDetailView.qml") >= 0 &&
+                    pageParams && pageParams.slug) {
+                refreshClub(String(pageParams.slug), false)
+                refreshWallet(false)
+            }
+            else {
+                loadCatalog(false, false)
+                refreshWallet(false)
+            }
+        }
+        else if (section === "sessions") {
+            refreshQueue(false)
+            refreshSessionHistory(false)
+        }
+        else if (section === "wallet") {
+            refreshWallet(false)
+        }
+        else if (section === "account") {
+            refreshGamification(false)
+            refreshAccountSummary(false)
+        }
+    }
+
+    // A stream ending is an important boundary: the lease stays active, but
+    // wallet, catalog and streak may have changed during the stream.
+    function refreshAfterStreamEnd() {
+        refreshSession(true)
+        refreshAll(true)
+        refreshAccountModels(true)
     }
 
     function clubById(id) {
@@ -1138,6 +1187,15 @@ Item {
         running: shell.mode === "app" && shell.windowVisible
         triggeredOnStart: false
         onTriggered: shell.refreshSession()
+    }
+
+    Timer {
+        id: autoRefreshTimer
+        interval: 10000
+        repeat: true
+        running: shell.mode === "app" && shell.windowVisible
+        triggeredOnStart: false
+        onTriggered: shell.refreshVisibleData()
     }
 
     Timer {

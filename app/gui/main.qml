@@ -132,7 +132,10 @@ ApplicationWindow {
                 for (var i = 0; i < stackView.depth; ++i) {
                     var item = stackView.get(i)
                     if (item && item.objectName === "legion-shell") {
-                        if (typeof item.refreshSession === "function") {
+                        if (typeof item.refreshAfterStreamEnd === "function") {
+                            item.refreshAfterStreamEnd()
+                        }
+                        else if (typeof item.refreshSession === "function") {
                             item.refreshSession(true)
                         }
                         item.showSection("sessions")

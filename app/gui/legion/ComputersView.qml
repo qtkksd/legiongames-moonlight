@@ -124,6 +124,9 @@ LegionView {
         clearError()
         pendingForgetUuid = ""
         pendingForgetName = ""
+        if (shell) {
+            shell.refreshSession()
+        }
     }
 
     function focusFirst() {
