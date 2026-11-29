@@ -115,7 +115,12 @@ LegionView {
         contentHeight: panel.height
         clip: true
         boundsBehavior: Flickable.OvershootBounds
-        ScrollBar.vertical: LegionScrollBar { }
+        ScrollBar.vertical: LegionScrollBar {
+            parent: recoveryFlickable
+            x: recoveryFlickable.mirrored ? 0 : recoveryFlickable.width - width
+            y: 0
+            height: recoveryFlickable.height
+        }
 
         NeonFrame {
             id: panel

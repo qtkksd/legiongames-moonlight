@@ -12,7 +12,8 @@ ScrollBar {
 
     policy: ScrollBar.AsNeeded
     visible: policy === ScrollBar.AlwaysOn ||
-             (policy === ScrollBar.AsNeeded && size < 0.999)
+             (policy === ScrollBar.AsNeeded && control.size > 0 &&
+              control.size < 0.999 && control.availableHeight > 0)
     width: Theme.scrollbarWidth
     padding: 0
 
@@ -21,7 +22,7 @@ ScrollBar {
     contentItem: Rectangle {
         implicitWidth: 4
         width: 4
-        height: Math.max(48, control.size * control.availableHeight)
+        height: Math.max(48, Math.max(0, control.size) * control.availableHeight)
         radius: 2
         color: (control.hovered || control.pressed)
                ? Theme.scrollbarThumbHover

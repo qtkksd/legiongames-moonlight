@@ -189,7 +189,12 @@ LegionView {
             currentIndex: 0
             boundsBehavior: Flickable.StopAtBounds
             rightMargin: Theme.scrollbarGutter
-            ScrollBar.vertical: LegionScrollBar { }
+            ScrollBar.vertical: LegionScrollBar {
+                parent: clubList
+                x: clubList.mirrored ? 0 : clubList.width - width
+                y: 0
+                height: clubList.height
+            }
 
             delegate: ClubCard {
                 width: clubList.width - Theme.scrollbarGutter
