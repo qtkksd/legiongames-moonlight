@@ -52,10 +52,10 @@ Rectangle {
 
         anchors.fill: parent
         anchors.margins: Theme.spaceL
-        spacing: Theme.spaceL
+        spacing: Theme.spaceS
 
         Label {
-            Layout.fillWidth: true
+            Layout.preferredWidth: 200
             Layout.minimumWidth: 0
             text: card.computerName.length > 0
                   ? card.computerName
@@ -67,7 +67,7 @@ Rectangle {
         }
 
         Label {
-            Layout.preferredWidth: 120
+            Layout.preferredWidth: 110
             text: card.legion ? qsTr("LegionGames") : qsTr("LAN")
             color: card.legion ? Theme.accent : Theme.textMuted
             font.pointSize: Theme.fontBody
@@ -89,7 +89,7 @@ Rectangle {
         }
 
         StatusPill {
-            Layout.preferredWidth: 96
+            Layout.preferredWidth: 90
             Layout.alignment: Qt.AlignVCenter
             text: {
                 if (card.statusUnknown) {
@@ -102,7 +102,7 @@ Rectangle {
         }
 
         StatusPill {
-            Layout.preferredWidth: 110
+            Layout.preferredWidth: 100
             Layout.alignment: Qt.AlignVCenter
             visible: !card.statusUnknown
             text: card.paired ? qsTr("Сопряжён") : qsTr("Не сопряжён")
@@ -110,7 +110,7 @@ Rectangle {
         }
 
         Item {
-            Layout.preferredWidth: 88
+            Layout.preferredWidth: 80
             Layout.fillHeight: true
 
             LegionButton {

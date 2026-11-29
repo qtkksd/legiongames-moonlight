@@ -418,10 +418,10 @@ LegionView {
                                 anchors.fill: parent
                                 anchors.leftMargin: Theme.spaceL
                                 anchors.rightMargin: Theme.spaceL
-                                spacing: Theme.spaceL
+                                spacing: Theme.spaceS
 
                                 Label {
-                                    Layout.fillWidth: true
+                                    Layout.preferredWidth: 200
                                     text: qsTr("ПК")
                                     color: Theme.textDim
                                     font.pointSize: Theme.fontSmall
@@ -429,7 +429,7 @@ LegionView {
                                 }
 
                                 Label {
-                                    Layout.preferredWidth: 120
+                                    Layout.preferredWidth: 110
                                     text: qsTr("Подключение")
                                     color: Theme.textDim
                                     font.pointSize: Theme.fontSmall
@@ -446,7 +446,7 @@ LegionView {
                                 }
 
                                 Label {
-                                    Layout.preferredWidth: 96
+                                    Layout.preferredWidth: 90
                                     text: qsTr("Состояние")
                                     color: Theme.textDim
                                     font.pointSize: Theme.fontSmall
@@ -455,7 +455,7 @@ LegionView {
                                 }
 
                                 Label {
-                                    Layout.preferredWidth: 110
+                                    Layout.preferredWidth: 100
                                     text: qsTr("Сопряжение")
                                     color: Theme.textDim
                                     font.pointSize: Theme.fontSmall
@@ -463,7 +463,7 @@ LegionView {
                                     elide: Text.ElideRight
                                 }
 
-                                Item { Layout.preferredWidth: 88 }
+                                Item { Layout.preferredWidth: 80 }
                             }
                         }
 
