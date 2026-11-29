@@ -181,7 +181,11 @@ Item {
 
     NoticePopup {
         id: popupView
-        hostWidth: center.width
+        // The center is anchored to the shell and can still be unsized on the
+        // first frame; its parent (the shell) is the same surface, so use it
+        // there instead of leaving hostWidth 0.
+        hostWidth: center.width > 0 ? center.width
+                                    : (center.parent ? center.parent.width : 0)
         notice: center.popup
         onDismissed: center.dismissPopup()
     }

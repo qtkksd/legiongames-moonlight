@@ -21,8 +21,16 @@ Dialog {
     // The content then lays out at a negative width and the first frame is
     // oversized; reopening is normal because the overlay is already sized.
     property real hostWidth: 0
+    // Prefer the host width. Before the host has been laid out (hostWidth 0),
+    // fall back to a sized parent instead of 650: the popup is declared inside
+    // the host, so parent.width is the same surface once it exists. Only when
+    // neither is sized do we use 650, which is then too wide on a narrow
+    // window but still readable.
     readonly property real panelWidth: Math.min(650, Math.max(320,
-        hostWidth > 0 ? hostWidth - Theme.spaceXl * 2 : 650))
+        hostWidth > 0 ? hostWidth - Theme.spaceXl * 2
+                      : (parent && parent.width > 0
+                         ? parent.width - Theme.spaceXl * 2
+                         : 650)))
     readonly property real panelContentWidth: Math.max(0,
         panelWidth - leftPadding - rightPadding)
 

@@ -24,15 +24,35 @@ Dialog {
     readonly property color accentColor: tone.length > 0 ? Theme.noticeColor(tone)
                                                         : Theme.accent
 
+    // Stable width source. Sizing from Overlay.overlay races the first open:
+    // the popup is reparented into an overlay that is not laid out yet, so the
+    // width binding reads 0, falls back to 650, and only the second open gets
+    // the real size. That is the same first-frame bug fixed for NoticePopup in
+    // 77907005 ("fix(ui): size notification popups without the overlay race"),
+    // which switched that panel to a stable width supplied by its host.
+    // stackView is the shell content host and is already sized when a dialog
+    // opens; parent.width is only used when stackView is unavailable (classic
+    // Moonlight contexts and isolated component tests) and is actually sized.
+    readonly property real hostWidth: (typeof stackView !== "undefined"
+                                       && stackView && stackView.width > 0)
+                                      ? stackView.width
+                                      : (parent && parent.width > 0
+                                         ? parent.width
+                                         : 0)
+    readonly property real panelWidth: hostWidth > 0
+                                       ? Math.min(650, Math.max(320,
+                                           hostWidth - Theme.spaceXxl * 2))
+                                       : 650
+    readonly property real panelContentWidth: Math.max(0,
+                                        panelWidth - leftPadding - rightPadding)
+
     modal: true
     // The custom ModalBackdrop below is only shown while the platform dim is
     // enabled; dim: false hides the whole Overlay.modal item on Qt 5/6.
     dim: true
+    // Centering still follows the overlay; only the width comes from hostWidth.
     anchors.centerIn: Overlay.overlay
-    width: Math.min(650, Math.max(320, Overlay.overlay
-                                  && Overlay.overlay.width > 0
-                                  ? Overlay.overlay.width - Theme.spaceXxl * 2
-                                  : 650))
+    width: panelWidth
     padding: Theme.spaceXl
     // Confirmations dismiss on Escape only, like the notice popup. A stray
     // click on the scrim must not cancel a confirmation.
@@ -100,7 +120,7 @@ Dialog {
     }
 
     footer: LegionDialogButtonBox {
-        width: dialog.availableWidth
+        width: dialog.panelContentWidth
         standardButtons: dialog.standardButtons
     }
 
@@ -123,7 +143,7 @@ Dialog {
     // site is otherwise laid out at its own implicit width.
     function applyContentWidth() {
         if (dialog.contentItem) {
-            dialog.contentItem.width = dialog.availableWidth
+            dialog.contentItem.width = dialog.panelContentWidth
         }
     }
 
@@ -170,9 +190,9 @@ Dialog {
         focusInitialButton()
     }
 
-    // The overlay may still be unsized on the first open, so the panel width
-    // (and with it the body width) settles after aboutToShow. Keep the body in
-    // step, the same way the notice popup re-centers on its own size changes.
+    // hostWidth can still settle after aboutToShow (the host or the parent is
+    // laid out later on the very first frame), so the panel width, and with it
+    // the body width, is recomputed whenever it changes.
     onWidthChanged: if (visible) applyContentWidth()
 
     // We must force focus back to the last item. If we don't,
