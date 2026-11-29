@@ -38,6 +38,7 @@
         <file>gui/legion/Notice.js</file>
         <file>gui/legion/EmptyState.qml</file>
         <file>gui/legion/PageHeader.qml</file>
+        <file>gui/legion/PageFooter.qml</file>
         <file>gui/legion/BalancePanel.qml</file>
         <file>gui/legion/ClubCard.qml</file>
         <file>gui/legion/LegionNavRail.qml</file>

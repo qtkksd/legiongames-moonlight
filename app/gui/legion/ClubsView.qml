@@ -35,6 +35,38 @@ LegionView {
     readonly property bool djangoDown: Notice.isDjangoDown(loadErrorCode)
     readonly property bool rateLimited: loadErrorCode === "rate_limited"
 
+    property int page: 0
+    readonly property int pageSize: 10
+    readonly property int pageCount: Math.max(1, Math.ceil(rows.length / pageSize))
+    readonly property var visibleRows: rows.slice(page * pageSize, (page + 1) * pageSize)
+
+    function previousPage() {
+        if (page <= 0) {
+            return
+        }
+        page -= 1
+        clubList.currentIndex = 0
+        clubList.positionViewAtBeginning()
+    }
+
+    function nextPage() {
+        if (page >= pageCount - 1) {
+            return
+        }
+        page += 1
+        clubList.currentIndex = 0
+        clubList.positionViewAtBeginning()
+    }
+
+    onRowsChanged: {
+        page = Math.min(page, pageCount - 1)
+        clubList.currentIndex = 0
+    }
+    onOnlyAvailableChanged: {
+        page = 0
+        clubList.currentIndex = 0
+    }
+
     function activate() {
         if (shell) {
             shell.loadCatalog(false)
@@ -151,7 +183,7 @@ LegionView {
             Layout.fillHeight: true
             clip: true
             spacing: Theme.spaceM
-            model: clubs.rows
+            model: clubs.visibleRows
             currentIndex: 0
             boundsBehavior: Flickable.StopAtBounds
             rightMargin: Theme.scrollbarGutter
@@ -179,6 +211,16 @@ LegionView {
                     currentItem.activated()
                 }
             }
+        }
+
+        PageFooter {
+            Layout.fillWidth: true
+            page: clubs.page
+            pageCount: clubs.pageCount
+            pageSize: clubs.pageSize
+            total: clubs.rows.length
+            onPrevious: clubs.previousPage()
+            onNext: clubs.nextPage()
         }
     }
 

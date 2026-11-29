@@ -23,6 +23,36 @@ LegionView {
     readonly property string historyError: shell ? shell.sessionHistoryError : ""
     readonly property bool historyDjangoDown: Notice.isDjangoDown(historyError)
 
+    property int historyPage: 0
+    property int historyCount: 0
+    readonly property int historyPageSize: 10
+    readonly property int historyPageCount: Math.max(1,
+        Math.ceil(history.length / historyPageSize))
+    readonly property var visibleHistory: history.slice(
+        historyPage * historyPageSize, (historyPage + 1) * historyPageSize)
+
+    function previousHistoryPage() {
+        if (historyPage > 0) {
+            historyPage -= 1
+        }
+    }
+
+    function nextHistoryPage() {
+        if (historyPage < historyPageCount - 1) {
+            historyPage += 1
+        }
+    }
+
+    onHistoryChanged: {
+        if (history.length !== historyCount) {
+            historyCount = history.length
+            historyPage = 0
+        }
+        else {
+            historyPage = Math.min(historyPage, historyPageCount - 1)
+        }
+    }
+
     function activate() {
         if (shell) {
             shell.refreshSession()
@@ -263,7 +293,7 @@ LegionView {
                     }
 
                     Repeater {
-                        model: sessions.history
+                        model: sessions.visibleHistory
 
                         delegate: Rectangle {
                             Layout.fillWidth: true
@@ -343,6 +373,16 @@ LegionView {
                         detail: sessions.serverError
                         canRetry: true
                         onRetry: sessions.loadHistory(true)
+                    }
+
+                    PageFooter {
+                        Layout.fillWidth: true
+                        page: sessions.historyPage
+                        pageCount: sessions.historyPageCount
+                        pageSize: sessions.historyPageSize
+                        total: sessions.history.length
+                        onPrevious: sessions.previousHistoryPage()
+                        onNext: sessions.nextHistoryPage()
                     }
                 }
             }

@@ -25,6 +25,23 @@ LegionView {
     // this so the lease guard re-evaluates.
     property int leaseContextRevision: 0
 
+    property int pcPage: 0
+    readonly property int pcPageSize: 10
+    readonly property int pcPageCount: Math.max(1,
+        Math.ceil(computerRepeater.count / pcPageSize))
+
+    function previousPcPage() {
+        if (pcPage > 0) {
+            pcPage -= 1
+        }
+    }
+
+    function nextPcPage() {
+        if (pcPage < pcPageCount - 1) {
+            pcPage += 1
+        }
+    }
+
     readonly property var session: shell ? shell.session : null
     readonly property bool sessionLive: session !== null &&
                                         (session.status === "pending" ||
@@ -484,9 +501,14 @@ LegionView {
                             id: computerRepeater
                             model: computers.computerModel
 
+                            onCountChanged: computers.pcPage = Math.min(
+                                computers.pcPage, computers.pcPageCount - 1)
+
                             delegate: ComputerCard {
                                 id: pcCard
                                 width: parent.width
+                                visible: index >= computers.pcPage * computers.pcPageSize &&
+                                         index < (computers.pcPage + 1) * computers.pcPageSize
                                 computerName: model.name ? String(model.name) : ""
                                 uuid: model.uuid ? String(model.uuid) : ""
                                 address: model.address ? String(model.address) : ""
@@ -511,16 +533,26 @@ LegionView {
                         }
                     }
 
-                    EmptyState {
-                        Layout.fillWidth: true
-                        visible: computerRepeater.count === 0
-                        title: qsTr("Компьютеры не найдены")
-                        text: qsTr("Они появятся здесь, когда NetBird или локальная сеть " +
-                                   "найдёт клубный ПК.")
-                        actionText: qsTr("К клубам")
-                        onAction: computers.goSection("clubs")
+                        EmptyState {
+                            Layout.fillWidth: true
+                            visible: computerRepeater.count === 0
+                            title: qsTr("Компьютеры не найдены")
+                            text: qsTr("Они появятся здесь, когда NetBird или локальная сеть " +
+                                       "найдёт клубный ПК.")
+                            actionText: qsTr("К клубам")
+                            onAction: computers.goSection("clubs")
+                        }
+
+                        PageFooter {
+                            Layout.fillWidth: true
+                            page: computers.pcPage
+                            pageCount: computers.pcPageCount
+                            pageSize: computers.pcPageSize
+                            total: computerRepeater.count
+                            onPrevious: computers.previousPcPage()
+                            onNext: computers.nextPcPage()
+                        }
                     }
-                }
             }
         }
     }
