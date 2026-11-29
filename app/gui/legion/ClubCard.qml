@@ -54,7 +54,8 @@ Rectangle {
                     font.pointSize: Theme.fontTitle
                     font.bold: true
                     elide: Text.ElideRight
-                    Layout.fillWidth: true
+                    Layout.fillWidth: false
+                    Layout.maximumWidth: card.width * 0.5
                 }
 
                 StatusPill {
@@ -67,6 +68,8 @@ Rectangle {
                     text: qsTr("Данные устарели")
                     tone: "warn"
                 }
+
+                Item { Layout.fillWidth: true }
             }
 
             Label {
@@ -113,17 +116,6 @@ Rectangle {
                 color: Theme.text
                 font.pointSize: Theme.fontSubtitle
                 font.bold: true
-                horizontalAlignment: Text.AlignRight
-                Layout.alignment: Qt.AlignRight
-                Layout.fillWidth: true
-                elide: Text.ElideRight
-                maximumLineCount: 1
-            }
-
-            Label {
-                text: qsTr("ПК: %1 из %2").arg(card.club.free_units || 0).arg(card.club.total_units || 0)
-                color: Theme.textMuted
-                font.pointSize: Theme.fontSmall
                 horizontalAlignment: Text.AlignRight
                 Layout.alignment: Qt.AlignRight
                 Layout.fillWidth: true
