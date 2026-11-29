@@ -41,6 +41,12 @@ LegionView {
     readonly property string pcName: session && session.pc && session.pc.name
                                      ? String(session.pc.name) : qsTr("Компьютер")
     readonly property var walletRow: session && shell ? shell.walletFor(session.club_id) : null
+    readonly property int expectedMinutes: {
+        if (session && session.minutes !== undefined && session.minutes !== null) {
+            return Number(session.minutes)
+        }
+        return pendingMinutes
+    }
 
     // Pre-session confirmation. The club page navigates here with an intent;
     // no lease exists and no PC is claimed until the user presses Play.
@@ -415,10 +421,23 @@ LegionView {
     }
 
     Timer {
-        interval: 30000
+        interval: 1000
         repeat: true
         running: sessionView.active
         onTriggered: sessionView.elapsedTick++
+    }
+
+    // Balance is authoritative on the server. Re-read it once per minute
+    // while the session is active; the elapsed clock above is local-only.
+    Timer {
+        interval: 60000
+        repeat: true
+        running: sessionView.active
+        onTriggered: {
+            if (sessionView.shell) {
+                sessionView.shell.refreshWallet(true)
+            }
+        }
     }
 
     // While the Play request is preparing the lease, poll the authoritative
@@ -682,7 +701,11 @@ LegionView {
                             Label {
                                 text: sessionView.active
                                       ? Theme.clock(sessionView.elapsedSeconds)
-                                      : Theme.clock(sessionView.remaining)
+                                      : (sessionView.pending
+                                         ? (sessionView.expectedMinutes >= 0
+                                            ? qsTr("%1 мин").arg(sessionView.expectedMinutes)
+                                            : "—")
+                                         : Theme.clock(sessionView.remaining))
                                 color: Theme.text
                                 font.pointSize: Theme.fontIcon
                                 font.bold: true
@@ -700,16 +723,23 @@ LegionView {
                         }
 
                         ColumnLayout {
-                            spacing: Theme.spaceXs
+                            spacing: 0
 
                             Label {
-                                visible: sessionView.walletRow !== null
                                 text: sessionView.walletRow
-                                      ? qsTr("Баланс клуба: %1").arg(Theme.money(sessionView.walletRow.balance))
-                                      : ""
-                                color: Theme.text
-                                font.pointSize: Theme.fontSubtitle
+                                      ? Theme.money(sessionView.walletRow.balance)
+                                      : "—"
+                                color: sessionView.walletRow &&
+                                       Number(sessionView.walletRow.balance) > 0
+                                       ? Theme.text : Theme.warning
+                                font.pointSize: Theme.fontHeader
                                 font.bold: true
+                            }
+
+                            Label {
+                                text: qsTr("баланс клуба")
+                                color: Theme.textMuted
+                                font.pointSize: Theme.fontSmall
                             }
                         }
 
