@@ -34,6 +34,8 @@ LegionView {
     readonly property bool leaseActive: session !== null && session.status === "active"
     readonly property string leaseId: sessionLive && session
                                       ? String(session.id || "") : ""
+    readonly property string sessionClubName: session && shell
+                                             ? shell.clubName(session.club_id) : ""
     readonly property string leaseHostUuid: {
         // touch the revision so the binding re-evaluates on manager changes
         var revision = leaseContextRevision
@@ -407,6 +409,64 @@ LegionView {
                         Layout.fillWidth: true
                         spacing: Theme.spaceS
 
+                        Item {
+                            width: parent.width
+                            height: 24
+                            visible: computerRepeater.count > 0
+
+                            RowLayout {
+                                anchors.fill: parent
+                                anchors.leftMargin: Theme.spaceL
+                                anchors.rightMargin: Theme.spaceL
+                                spacing: Theme.spaceL
+
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: qsTr("ПК")
+                                    color: Theme.textDim
+                                    font.pointSize: Theme.fontSmall
+                                    font.bold: true
+                                }
+
+                                Label {
+                                    Layout.preferredWidth: 120
+                                    text: qsTr("Подключение")
+                                    color: Theme.textDim
+                                    font.pointSize: Theme.fontSmall
+                                    font.bold: true
+                                    elide: Text.ElideRight
+                                }
+
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: qsTr("Адрес / клуб")
+                                    color: Theme.textDim
+                                    font.pointSize: Theme.fontSmall
+                                    font.bold: true
+                                }
+
+                                Label {
+                                    Layout.preferredWidth: 96
+                                    text: qsTr("Состояние")
+                                    color: Theme.textDim
+                                    font.pointSize: Theme.fontSmall
+                                    font.bold: true
+                                    elide: Text.ElideRight
+                                }
+
+                                Label {
+                                    Layout.preferredWidth: 110
+                                    text: qsTr("Сопряжение")
+                                    color: Theme.textDim
+                                    font.pointSize: Theme.fontSmall
+                                    font.bold: true
+                                    elide: Text.ElideRight
+                                }
+
+                                Item { Layout.preferredWidth: 88 }
+                            }
+                        }
+
                         Repeater {
                             id: computerRepeater
                             model: computers.computerModel
@@ -417,9 +477,9 @@ LegionView {
                                 computerName: model.name ? String(model.name) : ""
                                 uuid: model.uuid ? String(model.uuid) : ""
                                 address: model.address ? String(model.address) : ""
+                                clubName: pcCard.currentSession ? computers.sessionClubName : ""
                                 online: model.online === true
                                 paired: model.paired === true
-                                busy: model.busy === true
                                 wakeable: model.wakeable === true
                                 statusUnknown: model.statusUnknown === true
                                 legion: model.legion === true
@@ -431,9 +491,6 @@ LegionView {
                                                 model.uuid ? String(model.uuid) : "")
                                 }
                                 onActivated: computers.activateComputer(index, pcCard)
-                                onOpenSession: computers.go(
-                                                   "qrc:/gui/legion/SessionView.qml", {})
-                                onWake: computers.computerModel.wakeComputer(index)
                                 onForget: computers.requestForget(
                                               String(model.uuid || ""),
                                               String(model.name || ""))

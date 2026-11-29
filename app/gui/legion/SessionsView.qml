@@ -280,20 +280,84 @@ LegionView {
                         wrapMode: Text.Wrap
                     }
 
+                    Item {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 24
+                        visible: sessions.history.length > 0
+
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: Theme.spaceM
+                            anchors.rightMargin: Theme.spaceM
+                            spacing: Theme.spaceM
+
+                            Label {
+                                Layout.fillWidth: true
+                                text: qsTr("Клуб")
+                                color: Theme.textDim
+                                font.pointSize: Theme.fontSmall
+                                font.bold: true
+                            }
+
+                            Label {
+                                Layout.preferredWidth: 64
+                                text: qsTr("Дата")
+                                color: Theme.textDim
+                                font.pointSize: Theme.fontSmall
+                                font.bold: true
+                            }
+
+                            Label {
+                                Layout.preferredWidth: 128
+                                text: qsTr("Начало – конец")
+                                color: Theme.textDim
+                                font.pointSize: Theme.fontSmall
+                                font.bold: true
+                                elide: Text.ElideRight
+                            }
+
+                            Label {
+                                Layout.preferredWidth: 110
+                                text: qsTr("Длительность")
+                                color: Theme.textDim
+                                font.pointSize: Theme.fontSmall
+                                font.bold: true
+                                horizontalAlignment: Text.AlignRight
+                                Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
+                            }
+
+                            Label {
+                                Layout.preferredWidth: 100
+                                text: qsTr("Стоимость")
+                                color: Theme.textDim
+                                font.pointSize: Theme.fontSmall
+                                font.bold: true
+                                horizontalAlignment: Text.AlignRight
+                                Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
+                            }
+                        }
+                    }
+
                     Repeater {
                         model: sessions.history
 
                         delegate: Rectangle {
                             Layout.fillWidth: true
-                            height: 64
-                            radius: Theme.radiusS
-                            color: Theme.panelAlt
-                            border.width: 1
-                            border.color: Theme.line
+                            height: 48
+                            color: "transparent"
+
+                            Rectangle {
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.bottom: parent.bottom
+                                height: 1
+                                color: Theme.line
+                            }
 
                             RowLayout {
                                 anchors.fill: parent
-                                anchors.margins: Theme.spaceM
+                                anchors.leftMargin: Theme.spaceM
+                                anchors.rightMargin: Theme.spaceM
                                 spacing: Theme.spaceM
 
                                 Label {
@@ -308,24 +372,40 @@ LegionView {
                                 }
 
                                 Label {
-                                    text: Theme.dateTimeText(modelData.started_at)
+                                    Layout.preferredWidth: 64
+                                    text: Theme.dateText(modelData.started_at)
                                     color: Theme.textMuted
                                     font.pointSize: Theme.fontSmall
                                 }
 
                                 Label {
+                                    Layout.preferredWidth: 128
+                                    text: Theme.timeRangeText(modelData.started_at,
+                                                             modelData.ended_at)
+                                    color: Theme.textMuted
+                                    font.pointSize: Theme.fontSmall
+                                    elide: Text.ElideRight
+                                }
+
+                                Label {
+                                    Layout.preferredWidth: 110
                                     text: Theme.duration(Number(modelData.duration_seconds || 0))
                                     color: Theme.textMuted
                                     font.pointSize: Theme.fontSmall
+                                    horizontalAlignment: Text.AlignRight
+                                    Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
                                 }
 
                                 Label {
+                                    Layout.preferredWidth: 100
                                     text: modelData.spent !== null && modelData.spent !== undefined
                                           ? Theme.money(modelData.spent)
                                           : "—"
                                     color: Theme.text
                                     font.pointSize: Theme.fontBody
                                     font.bold: true
+                                    horizontalAlignment: Text.AlignRight
+                                    Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
                                 }
                             }
                         }

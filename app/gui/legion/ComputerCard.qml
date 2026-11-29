@@ -14,9 +14,9 @@ Rectangle {
     property string computerName: ""
     property string uuid: ""
     property string address: ""
+    property string clubName: ""
     property bool online: false
     property bool paired: false
-    property bool busy: false
     property bool wakeable: false
     property bool statusUnknown: false
     property bool legion: false
@@ -24,11 +24,9 @@ Rectangle {
     property bool hovered: false
 
     signal activated()
-    signal openSession()
-    signal wake()
     signal forget()
 
-    implicitHeight: Math.max(92, content.implicitHeight + Theme.spaceL * 2)
+    implicitHeight: Math.max(64, content.implicitHeight + Theme.spaceL * 2)
     height: implicitHeight
     radius: Theme.radiusM
     color: currentSession ? "#1f1414" : Theme.panel
@@ -56,99 +54,69 @@ Rectangle {
         anchors.margins: Theme.spaceL
         spacing: Theme.spaceL
 
-        ColumnLayout {
+        Label {
             Layout.fillWidth: true
-            Layout.fillHeight: true
-            spacing: Theme.spaceXs
-
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: Theme.spaceS
-
-                Label {
-                    Layout.fillWidth: true
-                    text: card.computerName.length > 0
-                          ? card.computerName
-                          : qsTr("Компьютер")
-                    color: Theme.text
-                    font.pointSize: Theme.fontSubtitle
-                    font.bold: true
-                    elide: Text.ElideRight
-                }
-
-                StatusPill {
-                    visible: card.currentSession
-                    text: qsTr("Текущая сессия")
-                    tone: "accent"
-                }
-            }
-
-            Label {
-                Layout.fillWidth: true
-                visible: card.address.length > 0
-                text: card.address
-                color: Theme.textMuted
-                font.pointSize: Theme.fontSmall
-                elide: Text.ElideRight
-            }
-
-            RowLayout {
-                spacing: Theme.spaceXs
-
-                StatusPill {
-                    text: {
-                        if (card.statusUnknown) {
-                            return qsTr("Поиск")
-                        }
-                        return card.online ? qsTr("В сети") : qsTr("Не в сети")
-                    }
-                    tone: card.statusUnknown ? "neutral"
-                                             : (card.online ? "good" : "bad")
-                }
-
-                StatusPill {
-                    visible: card.online
-                    text: card.paired ? qsTr("Сопряжён") : qsTr("Не сопряжён")
-                    tone: card.paired ? "good" : "warn"
-                }
-
-                StatusPill {
-                    visible: card.busy
-                    text: qsTr("Занят")
-                    tone: "warn"
-                }
-
-                StatusPill {
-                    visible: card.legion
-                    text: qsTr("Клубный ПК")
-                    tone: "neutral"
-                }
-            }
+            Layout.minimumWidth: 0
+            text: card.computerName.length > 0
+                  ? card.computerName
+                  : qsTr("Компьютер")
+            color: Theme.text
+            font.pointSize: Theme.fontSubtitle
+            font.bold: true
+            elide: Text.ElideRight
         }
 
-        RowLayout {
-            spacing: Theme.spaceS
+        Label {
+            Layout.preferredWidth: 120
+            text: card.legion ? qsTr("LegionGames") : qsTr("LAN")
+            color: card.legion ? Theme.accent : Theme.textMuted
+            font.pointSize: Theme.fontBody
+            elide: Text.ElideRight
+        }
 
-            LegionButton {
-                kind: "primary"
-                compact: true
-                visible: card.currentSession
-                text: qsTr("Открыть сессию")
-                onClicked: card.openSession()
+        Label {
+            Layout.fillWidth: true
+            Layout.minimumWidth: 0
+            text: {
+                if (card.legion) {
+                    return card.clubName.length > 0 ? card.clubName : "—"
+                }
+                return card.address.length > 0 ? card.address : "—"
             }
+            color: Theme.textMuted
+            font.pointSize: Theme.fontSmall
+            elide: Text.ElideRight
+        }
+
+        StatusPill {
+            Layout.preferredWidth: 96
+            Layout.alignment: Qt.AlignVCenter
+            text: {
+                if (card.statusUnknown) {
+                    return qsTr("Поиск")
+                }
+                return card.online ? qsTr("В сети") : qsTr("Не в сети")
+            }
+            tone: card.statusUnknown ? "neutral"
+                                     : (card.online ? "good" : "bad")
+        }
+
+        StatusPill {
+            Layout.preferredWidth: 110
+            Layout.alignment: Qt.AlignVCenter
+            visible: !card.statusUnknown
+            text: card.paired ? qsTr("Сопряжён") : qsTr("Не сопряжён")
+            tone: card.paired ? "good" : "warn"
+        }
+
+        Item {
+            Layout.preferredWidth: 88
+            Layout.fillHeight: true
 
             LegionButton {
+                anchors.fill: parent
                 kind: "secondary"
                 compact: true
-                visible: !card.online && card.wakeable
-                text: qsTr("Разбудить")
-                onClicked: card.wake()
-            }
-
-            LegionButton {
-                kind: "ghost"
-                compact: true
-                visible: !card.currentSession
                 text: qsTr("Забыть")
                 onClicked: card.forget()
             }

@@ -240,6 +240,18 @@ function dateTimeText(value) {
            pad2(date.getHours()) + ":" + pad2(date.getMinutes())
 }
 
+function dateText(value) {
+    var date = parseDate(value)
+    if (date === null) {
+        return "—"
+    }
+    return pad2(date.getDate()) + "." + pad2(date.getMonth() + 1)
+}
+
+function timeRangeText(start, end) {
+    return timeText(start) + " – " + timeText(end)
+}
+
 function plural(count, one, few, many) {
     var n = Math.abs(Math.floor(number(count))) % 100
     var n1 = n % 10
