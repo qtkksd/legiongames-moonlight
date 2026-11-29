@@ -76,7 +76,8 @@ LegionView {
         if (!sessions.session) {
             return
         }
-        ComputerManager.stopLegionConnect()
+        // The server confirms the stop first; LegionShell tears the NetBird
+        // profile down only after the session_stop response.
         Api.stopSession(sessions.api, sessions.session.id)
     }
 

@@ -54,6 +54,7 @@ bool isSupportedPhase(const QString &phase)
 {
     return phase == QLatin1String("preparing") ||
         phase == QLatin1String("connecting") ||
+        phase == QLatin1String("active") ||
         phase == QLatin1String("streaming") ||
         phase == QLatin1String("reconnecting") ||
         phase == QLatin1String("stopping");

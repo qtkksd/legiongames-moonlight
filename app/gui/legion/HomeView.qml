@@ -850,7 +850,8 @@ LegionView {
         text: qsTr("Завершить сессию? Списание остановится, остаток баланса сохранится.")
         onAccepted: {
             if (home.session) {
-                ComputerManager.stopLegionConnect()
+                // LegionShell tears down the NetBird profile after the server
+                // confirms session_stop.
                 Api.stopSession(home.api, home.session.id)
             }
         }

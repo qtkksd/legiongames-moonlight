@@ -577,8 +577,14 @@ void LegionApi::reportStreamEnded()
     if (m_healthAgent == nullptr) {
         return;
     }
-    m_healthAgent->setPhaseStream(QStringLiteral("stopping"),
-                                  QStringLiteral("ended"), false);
+    // The stream is gone, but the lease is still active. Clear the frame
+    // clock first so the detached report cannot be classified as a stalled
+    // stream, then report an attached app with a detached stream. Only
+    // stopSession() may switch the health phase to the terminal "stopping"
+    // state.
+    SessionHealthAgent::resetFrameClock();
+    m_healthAgent->setPhaseStream(QStringLiteral("active"),
+                                  QStringLiteral("detached"), false);
     m_healthAgent->submitReport();
 }
 
@@ -3064,22 +3070,41 @@ void LegionApi::stopSession(const QString &id)
         return;
     }
 
-    // Plan 19, 5.8: send a final stopping report, then stop. finalize() is
-    // bounded and leaves the server watchdog as the backstop. A stale page
-    // stopping an older lease must not kill the reporter of the live one.
-    if (m_healthAgent != nullptr &&
-            (m_leaseId.isEmpty() || id.trimmed() == m_leaseId)) {
+    // Announce the explicit stop. The health agent stays alive until the
+    // server confirms, so a failed request leaves the session and its
+    // NetBird profile usable for a retry. A stale page stopping an older
+    // lease must not touch the reporter of the live one.
+    const bool stopCurrentLease = m_healthAgent != nullptr &&
+        (m_leaseId.isEmpty() || id.trimmed() == m_leaseId);
+    if (stopCurrentLease) {
         m_healthAgent->setPhaseStream(QStringLiteral("stopping"),
                                       QStringLiteral("ended"), false);
-        m_healthAgent->finalize(1000);
+        m_healthAgent->submitReport();
     }
     m_client->post(QStringLiteral("/sessions/") + id.trimmed() + QStringLiteral("/stop"),
                    QJsonObject(), true, CryptoUtil::randomUuid(),
-                   [this, id](const ApiResult &result) {
+                   [this, id, stopCurrentLease](const ApiResult &result) {
                        if (!result.ok) {
+                           if (stopCurrentLease && m_healthAgent != nullptr &&
+                                   m_leaseId == id.trimmed()) {
+                               // The lease is still ours: keep reporting so a
+                               // failed stop does not turn into a silent
+                               // session that the server later drains.
+                               m_healthAgent->setPhaseStream(
+                                   QStringLiteral("active"),
+                                   QStringLiteral("detached"), false);
+                               m_healthAgent->submitReport();
+                           }
                            failFromResult(QStringLiteral("session_stop"), result,
                                           [this, id]() { stopSession(id); });
                            return;
+                       }
+                       if (stopCurrentLease && m_healthAgent != nullptr &&
+                               m_leaseId == id.trimmed()) {
+                           // The server has closed the lease; bound the final
+                           // reporter shutdown so the UI does not wait on a
+                           // dead network.
+                           m_healthAgent->finalize(1000);
                        }
                        const QString currentLease = m_leaseId;
                        ++m_sessionMutationSeq;

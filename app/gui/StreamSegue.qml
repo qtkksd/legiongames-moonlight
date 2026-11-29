@@ -19,7 +19,7 @@ Item {
     // Paid club lease this stream belongs to. Empty for a CLI launch or a
     // legacy direct stream, which must not touch billing.
     property string leaseId : ""
-    property bool leaseEnded : false
+    property bool streamDetached : false
     property bool endedReported : false
 
     function stageStarting(stage)
@@ -83,30 +83,20 @@ Item {
         console.error(text)
     }
 
-    function endLease()
+    function detachStream()
     {
-        // The stream is over: stop the paid lease and tear the session NetBird
-        // profile down. The server remains authoritative and idempotent, so a
-        // stop from SessionView or the quit hook racing this one is safe.
-        if (leaseEnded || leaseId.length === 0) {
+        // The stream is over, but the paid lease is not. Keep the session
+        // NetBird profile alive so "Играть" can relaunch the desktop stream
+        // without a second /connect, and let the user stop the session from
+        // the active-session page with an explicit button.
+        if (streamDetached || leaseId.length === 0) {
             return
         }
-        leaseEnded = true
+        streamDetached = true
 
-        // Announce the end before stopping the reporter or the lease so the
-        // final sample carries phase=stopping and the stream end event.
+        // The health agent reports an active lease with a detached stream.
+        // It must not switch to the terminal "stopping" phase here.
         reportHealthEvent("reportStreamEnded")
-
-        ComputerManager.stopLegionConnect()
-
-        try {
-            if (typeof legionApi !== "undefined" && legionApi) {
-                legionApi.stopSession(leaseId)
-            }
-        }
-        catch (error) {
-            console.warn("Cannot stop the session lease:", error)
-        }
     }
 
     function reportStreamEnded()
@@ -129,8 +119,8 @@ Item {
     function quitStarting()
     {
         // Host/gamepad quit destroys this page via stackView.replace(), so the
-        // lease must be ended here; sessionFinished() may never run.
-        endLease()
+        // stream must be detached here; sessionFinished() may never run.
+        detachStream()
         reportStreamEnded()
 
         // Avoid the push transition animation
@@ -143,7 +133,7 @@ Item {
 
     function sessionFinished(portTestResult)
     {
-        endLease()
+        detachStream()
 
         if (portTestResult !== 0 && portTestResult !== -1 && streamSegueErrorDialog.text) {
             streamSegueErrorDialog.text += "\n\n" + qsTr("This PC's Internet connection is blocking Moonlight. Streaming over the Internet may not work while connected to this network.")

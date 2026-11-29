@@ -125,11 +125,16 @@ ApplicationWindow {
 
         function onStreamEnded(leaseId) {
             // Return the product shell to Sessions after the stream is popped.
-            // The shell is the initial StackView page and owns navigation.
+            // The lease stays active, so refresh it before showing the page:
+            // the active-session card must be present even though no stream is
+            // running.
             Qt.callLater(function() {
                 for (var i = 0; i < stackView.depth; ++i) {
                     var item = stackView.get(i)
                     if (item && item.objectName === "legion-shell") {
+                        if (typeof item.refreshSession === "function") {
+                            item.refreshSession(true)
+                        }
                         item.showSection("sessions")
                         break
                     }

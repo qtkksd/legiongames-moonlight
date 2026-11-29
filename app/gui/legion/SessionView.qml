@@ -233,7 +233,8 @@ LegionView {
             return
         }
         stopping = true
-        ComputerManager.stopLegionConnect()
+        // Keep the NetBird profile until the server confirms the stop; a
+        // failed request must leave the active session usable.
         Api.stopSession(api, session.id)
     }
 
@@ -457,7 +458,7 @@ LegionView {
                             Layout.fillWidth: true
                             text: sessionView.clubName
                             color: Theme.text
-                            font.pointSize: Theme.fontHeader
+                            font.pointSize: Theme.fontHero
                             font.bold: true
                             elide: Text.ElideRight
                         }
