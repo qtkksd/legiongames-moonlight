@@ -986,8 +986,14 @@ private:
             }
         }
 
-        // Fetch serverinfo again over HTTPS with the pinned cert
-        if (existingComputer != nullptr) {
+        // If the host reports itself as unpaired, any pinned certificate from a
+        // previous pairing is stale (for example after the server ran
+        // unpair-all). Sunshine closes the TLS connection with a bare
+        // RemoteHostClosedError instead of an HTTP 401, which aborts the add
+        // before the PIN flow can start. The HTTP serverinfo above is enough to
+        // discover the host; pairing installs a fresh certificate.
+        if (existingComputer != nullptr
+                && newComputer->pairState != NvComputer::PS_NOT_PAIRED) {
             Q_ASSERT(http.httpsPort() != 0);
             serverInfo = fetchServerInfo(http);
             if (serverInfo.isEmpty()) {
