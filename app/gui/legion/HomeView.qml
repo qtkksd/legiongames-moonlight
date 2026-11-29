@@ -16,6 +16,7 @@ LegionView {
 
     property int remaining: 0
     property string trackedSessionId: ""
+    property bool betaNoticeVisible: true
 
     readonly property var session: shell ? shell.session : null
     readonly property var queueEntry: shell ? shell.queueEntry : null
@@ -157,6 +158,77 @@ LegionView {
                         kind: "primary"
                         text: qsTr("Скачать обновление")
                         onClicked: AutoUpdateChecker.installUpdate(AutoUpdateChecker.updateUrl)
+                    }
+                }
+            }
+
+            // ---- beta notice --------------------------------------------
+            NeonFrame {
+                width: parent.width
+                visible: home.betaNoticeVisible
+                height: betaColumn.implicitHeight + Theme.spaceXl * 2
+
+                ColumnLayout {
+                    id: betaColumn
+                    anchors.fill: parent
+                    anchors.margins: Theme.spaceXl
+                    spacing: Theme.spaceS
+
+                    RowLayout {
+                        Layout.fillWidth: true
+
+                        Label {
+                            Layout.fillWidth: true
+                            text: qsTr("Бета-тестирование")
+                            color: Theme.warning
+                            font.pointSize: Theme.fontTitle
+                            font.bold: true
+                        }
+
+                        LegionButton {
+                            kind: "ghost"
+                            compact: true
+                            text: qsTr("Скрыть")
+                            onClicked: home.betaNoticeVisible = false
+                        }
+                    }
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("Сервис работает в режиме бета-тестирования. " +
+                                   "Возможны краткие перерывы и изменения. " +
+                                   "Ваш аккаунт и баланс сохраняются.")
+                        color: Theme.textMuted
+                        font.pointSize: Theme.fontBody
+                        wrapMode: Text.Wrap
+                    }
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("О найденных ошибках сообщайте:")
+                        color: Theme.textMuted
+                        font.pointSize: Theme.fontSmall
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: Theme.spaceM
+
+                        LegionButton {
+                            kind: "secondary"
+                            compact: true
+                            text: qsTr("Telegram")
+                            onClicked: home.openUrl("https://t.me/legiongamebot")
+                        }
+
+                        LegionButton {
+                            kind: "secondary"
+                            compact: true
+                            text: qsTr("Email")
+                            onClicked: home.openUrl("mailto:rem.legiongames@yandex.com")
+                        }
+
+                        Item { Layout.fillWidth: true }
                     }
                 }
             }
