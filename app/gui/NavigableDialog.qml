@@ -11,10 +11,18 @@ Dialog {
     id: dialog
 
     modal: true
+    dim: true
     anchors.centerIn: Overlay.overlay
     width: Math.min(560, Overlay.overlay
                     ? Overlay.overlay.width - Theme.spaceXxl * 2 : 560)
     padding: Theme.spaceXl
+
+    // Match the notification host: dim plus a blurred snapshot of the page
+    // behind the dialog, with the solid scrim as the fallback.
+    Overlay.modal: ModalBackdrop {
+        active: true
+        backgroundSource: typeof stackView !== "undefined" ? stackView : null
+    }
 
     background: NeonFrame {
         highlighted: true
@@ -39,6 +47,7 @@ Dialog {
     }
 
     footer: LegionDialogButtonBox {
+        width: dialog.availableWidth
         standardButtons: dialog.standardButtons
     }
 

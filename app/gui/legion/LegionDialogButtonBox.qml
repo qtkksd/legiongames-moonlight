@@ -10,6 +10,15 @@ DialogButtonBox {
     id: box
 
     spacing: Theme.spaceS
+    alignment: Qt.AlignRight
+    // The stock Basic style paints an opaque palette.window footer behind the
+    // buttons, which shows as a white strip and cuts the dialog border.
+    background: null
+    padding: 0
+    topPadding: Theme.spaceM
+    bottomPadding: Theme.spaceM
+    leftPadding: Theme.spaceS
+    rightPadding: Theme.spaceS
 
     delegate: LegionButton {
         compact: true

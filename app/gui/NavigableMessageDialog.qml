@@ -17,9 +17,11 @@ NavigableDialog {
     property string helpTextSeparator : " "
 
     onOpened: {
-        // Force keyboard focus on the label so keyboard navigation works
+        // Keep keyboard focus usable without painting the Tab-style focus ring
+        // on the initial button; the ring appears only after real Tab focus.
         if (dialogButtonBox.count > 0) {
-            dialogButtonBox.itemAt(dialogButtonBox.count - 1).forceActiveFocus(Qt.TabFocus)
+            dialogButtonBox.itemAt(dialogButtonBox.count - 1)
+                .forceActiveFocus(Qt.OtherFocusReason)
         }
     }
 
@@ -96,6 +98,7 @@ NavigableDialog {
 
     footer: LegionDialogButtonBox {
         id: dialogButtonBox
+        width: dialog.availableWidth
         standardButtons: dialog.standardButtons
 
         onHelpRequested: {
