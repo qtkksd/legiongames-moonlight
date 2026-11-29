@@ -1,5 +1,6 @@
 import QtQuick 2.9
 import QtQuick.Controls 2.2
+import QtQuick.Window 2.2
 
 import "Notice.js" as Notice
 import "Theme.js" as Theme
@@ -33,7 +34,14 @@ Item {
 
     onPopupChanged: {
         if (center.popup) {
-            popupView.open()
+            // Open after the notice binding and the host/window width have
+            // settled. Opening synchronously in the property-change handler
+            // was the remaining first-open size difference.
+            Qt.callLater(function() {
+                if (center.popup) {
+                    popupView.open()
+                }
+            })
         }
         else {
             popupView.close()
@@ -182,10 +190,12 @@ Item {
     NoticePopup {
         id: popupView
         // The center is anchored to the shell and can still be unsized on the
-        // first frame; its parent (the shell) is the same surface, so use it
-        // there instead of leaving hostWidth 0.
+        // first frame; its parent (the shell) or the window is the same
+        // surface, so use that instead of leaving hostWidth 0.
         hostWidth: center.width > 0 ? center.width
-                                    : (center.parent ? center.parent.width : 0)
+                                    : (center.parent && center.parent.width > 0
+                                       ? center.parent.width
+                                       : Window.width)
         notice: center.popup
         onDismissed: center.dismissPopup()
     }
