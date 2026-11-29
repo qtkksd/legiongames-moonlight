@@ -24,7 +24,8 @@ LegionView {
     property bool stopping: false
     property bool summaryVisible: false
     property bool pendingStreamLaunch: false
-    property int nowTick: 0
+    // Bumped by a slow timer only so elapsedSeconds re-evaluates.
+    property int elapsedTick: 0
     property ComputerModel computerModel: createModel()
 
     readonly property var session: shell ? shell.session : null
@@ -40,31 +41,28 @@ LegionView {
                                      ? String(session.pc.name) : qsTr("Компьютер")
     readonly property var walletRow: session && shell ? shell.walletFor(session.club_id) : null
 
-    // Active-session estimate: wallet minutes from the server, capped by the
-    // club's closing time when the lease has one. The server remains
-    // authoritative; this is a display estimate only.
-    readonly property int walletSeconds: session ? Number(session.remaining_seconds || 0) : 0
-    readonly property double clubCloseMs: {
-        nowTick
-        var raw = ""
-        if (session) {
-            raw = session.club_close_at
-                  ? String(session.club_close_at)
-                  : (session.schedule && session.schedule.close_at
-                     ? String(session.schedule.close_at) : "")
-        }
-        if (!raw) {
+    // Actual running time of the session, measured from the authoritative
+    // server payload. Billing stays server-side; this is display only.
+    readonly property double sessionStartMs: {
+        if (!session) {
             return -1
         }
-        var parsed = Date.parse(raw)
-        return isNaN(parsed) ? -1 : parsed
+        var fields = [session.billable_since, session.connected_at, session.created_at]
+        for (var i = 0; i < fields.length; ++i) {
+            var parsed = Theme.parseDate(fields[i])
+            if (parsed !== null) {
+                return parsed.getTime()
+            }
+        }
+        return -1
     }
-    readonly property int closeSeconds: clubCloseMs > 0
-                                           ? Math.max(0, Math.floor((clubCloseMs - Date.now()) / 1000))
-                                           : -1
-    readonly property int playSeconds: closeSeconds >= 0
-                                         ? Math.min(walletSeconds, closeSeconds)
-                                         : walletSeconds
+    readonly property int elapsedSeconds: {
+        elapsedTick
+        if (sessionStartMs < 0) {
+            return 0
+        }
+        return Math.max(0, Math.floor((Date.now() - sessionStartMs) / 1000))
+    }
 
     function createModel() {
         var model = Qt.createQmlObject(
@@ -360,10 +358,10 @@ LegionView {
     }
 
     Timer {
-        interval: 1000
+        interval: 30000
         repeat: true
         running: sessionView.active
-        onTriggered: sessionView.nowTick = sessionView.nowTick + 1
+        onTriggered: sessionView.elapsedTick++
     }
 
     // Pending sessions must not spin forever without an explanation.
@@ -462,7 +460,7 @@ LegionView {
 
                             Label {
                                 text: sessionView.active
-                                      ? Theme.clock(sessionView.playSeconds)
+                                      ? Theme.clock(sessionView.elapsedSeconds)
                                       : Theme.clock(sessionView.remaining)
                                 color: Theme.text
                                 font.pointSize: Theme.fontIcon
@@ -471,7 +469,7 @@ LegionView {
 
                             Label {
                                 text: sessionView.active
-                                      ? qsTr("примерно по балансу и закрытию клуба")
+                                      ? qsTr("идёт с начала сессии")
                                       : qsTr("осталось по данным сервера")
                                 color: Theme.textMuted
                                 font.pointSize: Theme.fontSmall
