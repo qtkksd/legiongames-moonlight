@@ -3,32 +3,38 @@ import QtQuick.Controls 2.2
 
 import "Theme.js" as Theme
 
-// ScrollView with the product scrollbar. A bare `ScrollBar.vertical` object
-// does not inherit the default style's x/y/height bindings, so it must be
-// positioned explicitly against the ScrollView. This also reserves the
-// right-side gutter so the bar never covers content.
-ScrollView {
+// Product page scroller. A plain Flickable is used instead of ScrollView so
+// the Controls style cannot create its own hidden default ScrollBar objects.
+// Only LegionScrollBar exists here, positioned against the right gutter.
+Flickable {
     id: control
 
-    contentWidth: availableWidth
-    rightPadding: Theme.scrollbarGutter
-    background: null
-    clip: true
+    property real leftPadding: 0
+    property real rightPadding: Theme.scrollbarGutter
+    property real topPadding: 0
+    property real bottomPadding: 0
 
-    ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+    readonly property real availableWidth: Math.max(0, width - leftPadding - rightPadding)
+    readonly property real availableHeight: Math.max(0, height - topPadding - bottomPadding)
+
+    contentWidth: availableWidth
+    contentHeight: contentItem.childrenRect.height
+    clip: true
+    flickableDirection: Flickable.VerticalFlick
+    boundsBehavior: Flickable.StopAtBounds
+
     ScrollBar.vertical: LegionScrollBar {
         parent: control
-        x: control.mirrored ? 0 : control.width - width
-        y: control.topPadding
-        height: control.availableHeight
+        x: control.width - width
+        y: 0
+        height: control.height
     }
 
     // Register the main page scroll with the owning LegionView. The inner
-    // diagnostics ScrollView has a non-page parent and is intentionally
-    // skipped.
+    // diagnostics scroller has a non-page parent and is intentionally skipped.
     Component.onCompleted: {
         if (parent && parent.pageScroll !== undefined && parent.pageScroll === null) {
-            parent.pageScroll = control.contentItem
+            parent.pageScroll = control
         }
     }
 }
