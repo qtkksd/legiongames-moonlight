@@ -17,6 +17,7 @@ LegionView {
     property int remaining: 0
     property string trackedSessionId: ""
     property bool betaNoticeVisible: true
+    property bool riotNoticeVisible: true
 
     readonly property var session: shell ? shell.session : null
     readonly property var queueEntry: shell ? shell.queueEntry : null
@@ -347,6 +348,53 @@ LegionView {
                             color: Theme.textMuted
                             font.pointSize: Theme.fontBody
                             wrapMode: Text.Wrap
+                        }
+                    }
+
+                    // Anti-cheat warning for RIOT/Apex games
+                    NeonFrame {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: riotColumn.implicitHeight + Theme.spaceL * 2
+                        visible: home.riotNoticeVisible
+                        highlighted: true
+                        flicker: false
+
+                        ColumnLayout {
+                            id: riotColumn
+                            anchors.fill: parent
+                            anchors.margins: Theme.spaceL
+                            spacing: Theme.spaceXs
+
+                            RowLayout {
+                                Layout.fillWidth: true
+
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: qsTr("Внимание: античиты блокируют управление")
+                                    color: Theme.error
+                                    font.pointSize: Theme.fontSubtitle
+                                    font.bold: true
+                                    wrapMode: Text.Wrap
+                                }
+
+                                LegionButton {
+                                    kind: "ghost"
+                                    compact: true
+                                    text: qsTr("Понятно")
+                                    onClicked: home.riotNoticeVisible = false
+                                }
+                            }
+
+                            Label {
+                                Layout.fillWidth: true
+                                text: qsTr("RIOT (Valorant, League of Legends) и Apex Legends " +
+                                           "могут блокировать ввод в стриме. Крайне не рекомендуем " +
+                                           "запускать эти игры через сервис: оплаченное время " +
+                                           "будет потрачено впустую.")
+                                color: Theme.text
+                                font.pointSize: Theme.fontBody
+                                wrapMode: Text.Wrap
+                            }
                         }
                     }
 
