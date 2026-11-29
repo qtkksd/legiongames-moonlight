@@ -150,14 +150,35 @@ LegionView {
             return
         }
         clearError()
-        // Do not create or book a lease here. The session page shows the
-        // balance and expected time and calls POST /sessions only when the
-        // user presses Play, so no PC is claimed before confirmation.
+        // There is no separate pre-play page. The detailed session page owns
+        // the selected-club state, shows the balance and expected time, and
+        // calls POST /sessions only when the user starts the session, so no
+        // PC is claimed before that confirmation.
         detail.go("qrc:/gui/legion/SessionView.qml", {
             clubId: clubId,
-            name: clubName,
-            startPending: true
+            name: clubName
         })
+    }
+
+    // An open queue entry for this club already exists (another window, a
+    // retried join or a promotion). Reuse it instead of sending a second
+    // join request that the server would reject.
+    function queueEntryForClub() {
+        if (!shell || !shell.queueEntry) {
+            return null
+        }
+        var entry = shell.queueEntry
+        var entryStatus = String(entry.status || "")
+        if (entryStatus !== "waiting" && entryStatus !== "notified") {
+            return null
+        }
+        if (entry.club_id === undefined || entry.club_id === null) {
+            return null
+        }
+        if (String(entry.club_id) !== String(clubId)) {
+            return null
+        }
+        return entry
     }
 
     function joinQueue() {
@@ -172,6 +193,10 @@ LegionView {
             return
         }
         clearError()
+        if (queueEntryForClub() !== null) {
+            detail.go("qrc:/gui/legion/QueueView.qml", { clubId: clubId })
+            return
+        }
         joining = true
         if (!Api.joinQueue(api, clubId)) {
             joining = false
@@ -198,7 +223,7 @@ LegionView {
             }
             else if (op === "queue_join") {
                 detail.joining = false
-                detail.go("qrc:/gui/legion/QueueView.qml", {})
+                detail.go("qrc:/gui/legion/QueueView.qml", { clubId: detail.clubId })
             }
         }
 
@@ -206,6 +231,15 @@ LegionView {
             if (op === "club" || op === "queue_join") {
                 detail.starting = false
                 detail.joining = false
+                if (op === "queue_join" && code === "queue_entry_exists") {
+                    // The server already has an open entry for this club.
+                    // Open the queue page for it instead of leaving a banner
+                    // the user cannot act on.
+                    detail.clearError()
+                    detail.go("qrc:/gui/legion/QueueView.qml",
+                              { clubId: detail.clubId })
+                    return
+                }
                 detail.showError(code, message, op)
             }
         }

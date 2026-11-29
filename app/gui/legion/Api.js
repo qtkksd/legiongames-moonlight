@@ -764,7 +764,7 @@ function traceReason(club, stale, balance) {
 function sessionStatusText(status) {
     switch (status) {
     case "pending":
-        return "Готовим компьютер"
+        return "Ожидает подключения"
     case "active":
         return "Сессия активна"
     case "disconnected":
@@ -907,6 +907,9 @@ function errorText(code, message) {
         break
     case "queue_not_notified":
         text = "Очередь ещё не подошла."
+        break
+    case "queue_entry_exists":
+        text = "Вы уже в очереди по этому клубу."
         break
     case "queue_deadline_expired":
         text = "Время подтверждения очереди истекло."

@@ -16,10 +16,31 @@ LegionView {
 
     property int remaining: 0
     property string trackedSessionId: ""
+    property string trackedStatus: ""
     property bool betaNoticeVisible: true
     property bool riotNoticeVisible: true
 
     readonly property var session: shell ? shell.session : null
+    readonly property string sessionStatus: session ? String(session.status || "") : ""
+    readonly property bool sessionPending: sessionStatus === "pending"
+    // Only a running (or briefly interrupted) session has a countdown. A
+    // pending lease has no spent time yet; it shows the static expected
+    // duration instead of a fake six-hour clock.
+    readonly property bool sessionCountdown: sessionStatus === "active" ||
+                                             sessionStatus === "disconnected"
+    readonly property int expectedMinutes: {
+        if (!session) {
+            return -1
+        }
+        if (session.minutes !== undefined && session.minutes !== null) {
+            return Number(session.minutes)
+        }
+        var row = shell ? Api.walletFor(home.wallet, session.club_id) : null
+        if (row && row.minutes !== undefined && row.minutes !== null) {
+            return Number(row.minutes)
+        }
+        return -1
+    }
     readonly property var queueEntry: shell ? shell.queueEntry : null
     readonly property var wallet: shell ? shell.wallet : []
     readonly property var catalog: shell ? shell.catalog : []
@@ -64,11 +85,18 @@ LegionView {
         if (!session) {
             remaining = 0
             trackedSessionId = ""
+            trackedStatus = ""
             return
         }
-        if (String(session.id) !== trackedSessionId) {
+        var status = String(session.status || "")
+        if (String(session.id) !== trackedSessionId || status !== trackedStatus) {
             trackedSessionId = String(session.id)
-            remaining = Number(session.remaining_seconds || 0)
+            trackedStatus = status
+            // Never seed the countdown from a pending lease: the server
+            // reports the paid allowance there, not remaining time.
+            remaining = (status === "active" || status === "disconnected")
+                        ? Math.max(0, Number(session.remaining_seconds || 0))
+                        : 0
         }
     }
 
@@ -93,7 +121,7 @@ LegionView {
     Timer {
         interval: 1000
         repeat: true
-        running: home.remaining > 0
+        running: home.sessionCountdown && home.remaining > 0
         onTriggered: home.remaining = Math.max(0, home.remaining - 1)
     }
 
@@ -294,14 +322,19 @@ LegionView {
                                 spacing: 0
 
                                 Label {
-                                    text: Theme.clock(home.remaining)
+                                    text: home.sessionPending
+                                          ? (home.expectedMinutes >= 0
+                                             ? qsTr("%1 мин").arg(home.expectedMinutes)
+                                             : "—")
+                                          : Theme.clock(home.remaining)
                                     color: Theme.text
                                     font.pointSize: Theme.fontDisplay
                                     font.bold: true
                                 }
 
                                 Label {
-                                    text: qsTr("осталось")
+                                    text: home.sessionPending ? qsTr("ожидаемое время")
+                                                              : qsTr("осталось")
                                     color: Theme.textMuted
                                     font.pointSize: Theme.fontSmall
                                 }
@@ -328,6 +361,15 @@ LegionView {
                                     font.pointSize: Theme.fontSmall
                                 }
                             }
+                        }
+
+                        Label {
+                            Layout.fillWidth: true
+                            visible: home.sessionPending
+                            text: qsTr("Ожидает подключения. Обычно это занимает до минуты.")
+                            color: Theme.textMuted
+                            font.pointSize: Theme.fontBody
+                            wrapMode: Text.Wrap
                         }
                     }
 
@@ -493,7 +535,13 @@ LegionView {
                                             enabled: !home.serverBusy
                                             onClicked: {
                                                 if (enough) {
-                                                    Api.startSession(home.api, modelData.id)
+                                                    // Every "Играть" entry opens
+                                                    // the detailed session page
+                                                    // for this club; it starts
+                                                    // the lease itself.
+                                                    home.go("qrc:/gui/legion/SessionView.qml",
+                                                            { clubId: modelData.id,
+                                                              name: modelData.name })
                                                 }
                                                 else {
                                                     home.go("qrc:/gui/legion/PaymentView.qml",
