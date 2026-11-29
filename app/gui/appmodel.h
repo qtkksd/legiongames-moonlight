@@ -31,6 +31,12 @@ public:
 
     Q_INVOKABLE int getDirectLaunchAppIndex();
 
+    // Look up the visible app by its display name (case-insensitive). Used by
+    // the app-first flow to launch the fixed desktop app directly.
+    Q_INVOKABLE int indexOfAppNamed(const QString &name) const;
+
+    Q_INVOKABLE QString appNameAt(int appIndex) const;
+
     Q_INVOKABLE int getRunningAppId();
 
     Q_INVOKABLE QString getRunningAppName();

@@ -23,7 +23,12 @@ public:
     Q_INVOKABLE void startStream(Session *session, const QString &appName,
                                  bool isResume, const QString &leaseId = QString());
 
+    // Called by StreamSegue when the stream ends or is stopped. The main
+    // window uses it to return the product shell to the Sessions page.
+    Q_INVOKABLE void notifyStreamEnded(const QString &leaseId);
+
 signals:
     void startRequested(Session *session, const QString &appName, bool isResume,
                         const QString &leaseId);
+    void streamEnded(const QString &leaseId);
 };

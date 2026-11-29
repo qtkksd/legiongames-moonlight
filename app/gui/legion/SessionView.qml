@@ -3,6 +3,7 @@ import QtQuick.Controls 2.2
 import QtQuick.Layouts 1.3
 
 import ComputerManager 1.0
+import ComputerModel 1.0
 
 import "Api.js" as Api
 import "Theme.js" as Theme
@@ -22,6 +23,9 @@ LegionView {
     property string connectError: ""
     property bool stopping: false
     property bool summaryVisible: false
+    property bool pendingStreamLaunch: false
+    property int nowTick: 0
+    property ComputerModel computerModel: createModel()
 
     readonly property var session: shell ? shell.session : null
     readonly property string status: session ? String(session.status) : ""
@@ -32,6 +36,8 @@ LegionView {
     readonly property bool finished: status === "expired" || status === "stopped"
     readonly property bool connectPending: api ? (api.connectPending === true) : false
     readonly property string clubName: session && shell ? shell.clubName(session.club_id) : qsTr("Клуб")
+    readonly property string pcName: session && session.pc && session.pc.name
+                                     ? String(session.pc.name) : qsTr("Компьютер")
     readonly property var walletRow: session && shell ? shell.walletFor(session.club_id) : null
     readonly property string pcLabel: {
         if (!session || !session.pc) {
@@ -48,6 +54,78 @@ LegionView {
         return qsTr("Компьютер: готовится")
     }
 
+    // Active-session estimate: wallet minutes from the server, capped by the
+    // club's closing time when the lease has one. The server remains
+    // authoritative; this is a display estimate only.
+    readonly property int walletSeconds: session ? Number(session.remaining_seconds || 0) : 0
+    readonly property double clubCloseMs: {
+        nowTick
+        var raw = ""
+        if (session) {
+            raw = session.club_close_at
+                  ? String(session.club_close_at)
+                  : (session.schedule && session.schedule.close_at
+                     ? String(session.schedule.close_at) : "")
+        }
+        if (!raw) {
+            return -1
+        }
+        var parsed = Date.parse(raw)
+        return isNaN(parsed) ? -1 : parsed
+    }
+    readonly property int closeSeconds: clubCloseMs > 0
+                                           ? Math.max(0, Math.floor((clubCloseMs - Date.now()) / 1000))
+                                           : -1
+    readonly property int playSeconds: closeSeconds >= 0
+                                         ? Math.min(walletSeconds, closeSeconds)
+                                         : walletSeconds
+
+    function createModel() {
+        var model = Qt.createQmlObject(
+            'import ComputerModel 1.0; ComputerModel {}', parent, '')
+        model.initialize(ComputerManager)
+        return model
+    }
+
+    function leaseHostIndex() {
+        var uuid = ""
+        try {
+            uuid = ComputerManager.legionLeaseHostUuid
+                   ? String(ComputerManager.legionLeaseHostUuid()) : ""
+        }
+        catch (error) {
+            uuid = ""
+        }
+        var address = ""
+        if (session && session.pc) {
+            address = session.pc.netbird_ip
+                      ? String(session.pc.netbird_ip)
+                      : (session.pc.ip ? String(session.pc.ip) : "")
+        }
+        return computerModel.indexOfHost(uuid, address)
+    }
+
+    function openDesktopStream() {
+        if (!active) {
+            return false
+        }
+        var index = leaseHostIndex()
+        if (index < 0) {
+            showError("computer_not_found",
+                      qsTr("Не удалось найти ПК активной сессии. Обновите список."),
+                      "session_stream")
+            return false
+        }
+        go("qrc:/gui/legion/ComputerAppsView.qml", {
+               computerIndex: index,
+               computerName: pcName,
+               computerUuid: "",
+               leaseId: String(session.id),
+               autostartDesktop: true
+           })
+        return true
+    }
+
     function activate() {
         summaryVisible = false
         stopping = false
@@ -57,6 +135,16 @@ LegionView {
             shell.refreshWallet()
         }
         syncSession()
+
+        // An active lease is controlled from this page, never re-connected.
+        // Re-issuing /connect would return connect_material_consumed and the
+        // shell would stop a perfectly usable session.
+        if (active) {
+            connecting = false
+            connectStage = ""
+            pendingStreamLaunch = false
+            return
+        }
 
         // The one-shot material may have arrived while another page was open,
         // or the app restarted mid-connect. The shell is the persistent owner;
@@ -78,7 +166,10 @@ LegionView {
     }
 
     function focusFirst() {
-        if (connectButton.visible) {
+        if (playButton.visible) {
+            playButton.forceActiveFocus()
+        }
+        else if (connectButton.visible) {
             connectButton.forceActiveFocus()
         }
         else if (refreshButton.visible) {
@@ -100,6 +191,11 @@ LegionView {
 
     function connectNow() {
         if (!session || connecting) {
+            return
+        }
+        if (active) {
+            // Never replay /connect for an active lease; enter the stream.
+            openDesktopStream()
             return
         }
         connectError = ""
@@ -148,6 +244,12 @@ LegionView {
             sessionView.syncSession()
             if (sessionView.finished) {
                 sessionView.summaryVisible = true
+            }
+            if (sessionView.pendingStreamLaunch && sessionView.active) {
+                sessionView.pendingStreamLaunch = false
+                Qt.callLater(function() {
+                    sessionView.openDesktopStream()
+                })
             }
         }
     }
@@ -222,10 +324,10 @@ LegionView {
             sessionView.connecting = false
             sessionView.connectProgress = 100
             sessionView.connectStage = qsTr("Подключено")
+            sessionView.pendingStreamLaunch = true
             if (sessionView.shell) {
                 // The PIN relay activated the lease server-side; refresh so the
-                // app list can see status=active and the lease host before
-                // the user picks a game.
+                // session is active before the desktop app is launched.
                 sessionView.shell.refreshSession(true)
                 sessionView.shell.refreshWallet(true)
                 if (sessionView.shell.notifications) {
@@ -235,7 +337,30 @@ LegionView {
                         "")
                 }
             }
-            sessionView.openComputerList()
+            if (sessionView.active) {
+                sessionView.pendingStreamLaunch = false
+                Qt.callLater(function() {
+                    sessionView.openDesktopStream()
+                })
+            }
+            else {
+                streamLaunchFallback.restart()
+            }
+        }
+    }
+
+    Timer {
+        id: streamLaunchFallback
+        interval: 4000
+        repeat: false
+        onTriggered: {
+            if (!sessionView.pendingStreamLaunch) {
+                return
+            }
+            sessionView.pendingStreamLaunch = false
+            if (sessionView.active) {
+                sessionView.openDesktopStream()
+            }
         }
     }
 
@@ -244,6 +369,13 @@ LegionView {
         repeat: true
         running: sessionView.remaining > 0
         onTriggered: sessionView.remaining = Math.max(0, sessionView.remaining - 1)
+    }
+
+    Timer {
+        interval: 1000
+        repeat: true
+        running: sessionView.active
+        onTriggered: sessionView.nowTick = sessionView.nowTick + 1
     }
 
     // Pending sessions must not spin forever without an explanation.
@@ -344,14 +476,18 @@ LegionView {
                             spacing: 0
 
                             Label {
-                                text: Theme.clock(sessionView.remaining)
+                                text: sessionView.active
+                                      ? Theme.clock(sessionView.playSeconds)
+                                      : Theme.clock(sessionView.remaining)
                                 color: Theme.text
                                 font.pointSize: Theme.fontIcon
                                 font.bold: true
                             }
 
                             Label {
-                                text: qsTr("осталось по данным сервера")
+                                text: sessionView.active
+                                      ? qsTr("примерно по балансу и закрытию клуба")
+                                      : qsTr("осталось по данным сервера")
                                 color: Theme.textMuted
                                 font.pointSize: Theme.fontSmall
                             }
@@ -501,9 +637,19 @@ LegionView {
                         spacing: Theme.spaceM
 
                         LegionButton {
+                            id: playButton
+                            kind: "primary"
+                            visible: sessionView.active
+                            enabled: !sessionView.connecting && !sessionView.stopping
+                            focus: visible
+                            text: qsTr("Играть")
+                            onClicked: sessionView.openDesktopStream()
+                        }
+
+                        LegionButton {
                             id: connectButton
                             kind: "primary"
-                            visible: sessionView.active || sessionView.disconnected || sessionView.pending
+                            visible: sessionView.disconnected || sessionView.pending
                             enabled: !sessionView.connecting && !sessionView.stopping
                             focus: visible
                             text: sessionView.disconnected ? qsTr("Подключиться снова")
@@ -523,7 +669,8 @@ LegionView {
 
                         LegionButton {
                             kind: "secondary"
-                            visible: sessionView.connectPending && !sessionView.connecting
+                            visible: sessionView.connectPending && !sessionView.connecting &&
+                                     !sessionView.active
                             text: qsTr("Продолжить подключение")
                             onClicked: {
                                 if (ComputerManager.legionConnectBusy()) {
@@ -542,7 +689,13 @@ LegionView {
                             kind: "secondary"
                             visible: sessionView.hasSession && !sessionView.finished
                             enabled: !sessionView.stopping
-                            text: sessionView.stopping ? qsTr("Завершаем…") : qsTr("Завершить")
+                            text: sessionView.stopping
+                                  ? qsTr("Завершаем…")
+                                  : (sessionView.active
+                                     ? qsTr("Отключиться")
+                                     : (sessionView.pending
+                                        ? qsTr("Отмена")
+                                        : qsTr("Завершить")))
                             onClicked: stopDialog.open()
                         }
 

@@ -19,6 +19,11 @@ LegionView {
     property string computerName: ""
     property string computerUuid: ""
     property string leaseId: ""
+    // Start the fixed desktop app as soon as the host app list is available.
+    // Used by the sessions page and by the post-PIN flow.
+    property bool autostartDesktop: false
+    property bool autostartDone: false
+    property int autostartTicks: 0
     // Q_INVOKABLE getters are not reactive; the lease change signal bumps this.
     property int leaseContextRevision: 0
 
@@ -75,10 +80,15 @@ LegionView {
                        ? String(params.computerUuid) : ""
         var nextLease = params && params.leaseId !== undefined
                         ? String(params.leaseId) : ""
+        var nextAutostart = params && params.autostartDesktop === true
 
         var changed = nextIndex !== computerIndex ||
                       nextLease !== leaseId ||
                       nextUuid !== computerUuid
+
+        autostartDesktop = nextAutostart
+        autostartDone = false
+        autostartTicks = 0
 
         computerIndex = nextIndex
         computerName = nextName
@@ -114,6 +124,8 @@ LegionView {
             return
         }
         if (!appLeaseValid()) {
+            autostartDesktop = false
+            autostartDone = true
             showError("lease_required",
                       qsTr("Запуск доступен только на ПК активной сессии клуба."),
                       "apps")
@@ -121,6 +133,8 @@ LegionView {
         }
         var runningId = appModel.getRunningAppId()
         if (runningId !== 0 && !running) {
+            autostartDesktop = false
+            autostartDone = true
             showError("app_already_running",
                       qsTr("Сначала завершите запущенное приложение."), "apps")
             return
@@ -128,18 +142,63 @@ LegionView {
 
         var session = appModel.createSessionForApp(index)
         if (!session) {
+            autostartDesktop = false
+            autostartDone = true
             showError("app_launch_failed",
                       qsTr("Не удалось создать сессию приложения."), "apps")
             return
         }
 
         if (typeof streamLauncher === "undefined" || !streamLauncher) {
+            autostartDesktop = false
+            autostartDone = true
             showError("stream_launcher_missing",
                       qsTr("Не удалось запустить поток. Перезапустите приложение."), "apps")
             return
         }
 
         streamLauncher.startStream(session, name, running === true, leaseId)
+    }
+
+    function tryAutostart() {
+        if (!autostartDesktop || autostartDone) {
+            return
+        }
+        if (!appModel || appRepeater.count === 0) {
+            autostartTicks += 1
+            if (autostartTicks > 60) {
+                autostartDone = true
+                autostartDesktop = false
+                showError("desktop_app_missing",
+                          qsTr("Список приложений не загрузился. Выберите приложение вручную."),
+                          "apps")
+            }
+            return
+        }
+
+        var index = appModel.indexOfAppNamed("Desktop")
+        if (index < 0) {
+            index = appModel.indexOfAppNamed("Рабочий стол")
+        }
+        if (index < 0) {
+            autostartDone = true
+            autostartDesktop = false
+            showError("desktop_app_missing",
+                      qsTr("На этом ПК нет приложения «Рабочий стол». Выберите приложение вручную."),
+                      "apps")
+            return
+        }
+
+        autostartDone = true
+        launch(index, appModel.appNameAt(index), false)
+    }
+
+    Timer {
+        id: autostartTimer
+        interval: 150
+        repeat: true
+        running: apps.autostartDesktop && !apps.autostartDone
+        onTriggered: apps.tryAutostart()
     }
 
     PageHeader {
@@ -203,9 +262,30 @@ LegionView {
                 elide: Text.ElideRight
             }
 
+            RowLayout {
+                width: parent.width
+                visible: apps.autostartDesktop
+                spacing: Theme.spaceM
+
+                BusyIndicator {
+                    running: visible
+                    Layout.preferredWidth: 28
+                    Layout.preferredHeight: 28
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("Запускаем рабочий стол…")
+                    color: Theme.text
+                    font.pointSize: Theme.fontBody
+                    wrapMode: Text.Wrap
+                }
+            }
+
             Column {
                 width: parent.width
                 spacing: Theme.spaceS
+                visible: !apps.autostartDesktop
 
                 Repeater {
                     id: appRepeater

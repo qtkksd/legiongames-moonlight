@@ -122,6 +122,20 @@ ApplicationWindow {
                 stackView.push(segue)
             }
         }
+
+        function onStreamEnded(leaseId) {
+            // Return the product shell to Sessions after the stream is popped.
+            // The shell is the initial StackView page and owns navigation.
+            Qt.callLater(function() {
+                for (var i = 0; i < stackView.depth; ++i) {
+                    var item = stackView.get(i)
+                    if (item && item.objectName === "legion-shell") {
+                        item.showSection("sessions")
+                        break
+                    }
+                }
+            })
+        }
     }
 
     // Sign-out order (F5): LegionApi emits this synchronously before it clears

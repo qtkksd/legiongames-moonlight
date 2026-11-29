@@ -13,3 +13,11 @@ void StreamLauncher::startStream(Session *session, const QString &appName,
     }
     emit startRequested(session, appName, isResume, leaseId);
 }
+
+void StreamLauncher::notifyStreamEnded(const QString &leaseId)
+{
+    if (leaseId.isEmpty()) {
+        return;
+    }
+    emit streamEnded(leaseId);
+}

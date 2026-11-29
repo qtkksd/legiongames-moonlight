@@ -7,6 +7,9 @@ import "Notice.js" as Notice
 import "Theme.js" as Theme
 import ".."
 
+import ComputerManager 1.0
+import ComputerModel 1.0
+
 // Sessions: the live session/queue at the top and the finished-session history
 // below it. History is read-only and comes from /app/v1/sessions/history.
 LegionView {
@@ -22,6 +25,60 @@ LegionView {
     readonly property bool historyLoading: shell ? shell.sessionHistoryLoading : false
     readonly property string historyError: shell ? shell.sessionHistoryError : ""
     readonly property bool historyDjangoDown: Notice.isDjangoDown(historyError)
+
+    property ComputerModel computerModel: createModel()
+
+    function createModel() {
+        var model = Qt.createQmlObject(
+            'import ComputerModel 1.0; ComputerModel {}', parent, '')
+        model.initialize(ComputerManager)
+        return model
+    }
+
+    function leaseHostIndex() {
+        var uuid = ""
+        try {
+            uuid = ComputerManager.legionLeaseHostUuid
+                   ? String(ComputerManager.legionLeaseHostUuid()) : ""
+        }
+        catch (error) {
+            uuid = ""
+        }
+        var address = ""
+        if (sessions.session && sessions.session.pc) {
+            address = sessions.session.pc.netbird_ip
+                      ? String(sessions.session.pc.netbird_ip)
+                      : (sessions.session.pc.ip ? String(sessions.session.pc.ip) : "")
+        }
+        return computerModel.indexOfHost(uuid, address)
+    }
+
+    function openActiveStream() {
+        if (!sessions.session || sessions.session.status !== "active") {
+            return
+        }
+        var index = leaseHostIndex()
+        if (index < 0) {
+            sessions.go("qrc:/gui/legion/SessionView.qml", {})
+            return
+        }
+        sessions.go("qrc:/gui/legion/ComputerAppsView.qml", {
+                        computerIndex: index,
+                        computerName: sessions.session.pc && sessions.session.pc.name
+                                      ? String(sessions.session.pc.name) : qsTr("Компьютер"),
+                        computerUuid: "",
+                        leaseId: String(sessions.session.id),
+                        autostartDesktop: true
+                    })
+    }
+
+    function stopActive() {
+        if (!sessions.session) {
+            return
+        }
+        ComputerManager.stopLegionConnect()
+        Api.stopSession(sessions.api, sessions.session.id)
+    }
 
     function activate() {
         if (shell) {
@@ -145,10 +202,26 @@ LegionView {
                             id: openSessionButton
                             visible: sessions.hasLiveSession
                             kind: "primary"
-                            text: sessions.session && sessions.session.status === "disconnected"
-                                  ? qsTr("Переподключиться")
-                                  : qsTr("Открыть сессию")
-                            onClicked: sessions.go("qrc:/gui/legion/SessionView.qml", {})
+                            text: sessions.session && sessions.session.status === "active"
+                                  ? qsTr("Открыть трансляцию")
+                                  : (sessions.session && sessions.session.status === "disconnected"
+                                     ? qsTr("Переподключиться")
+                                     : qsTr("Открыть сессию"))
+                            onClicked: {
+                                if (sessions.session && sessions.session.status === "active") {
+                                    sessions.openActiveStream()
+                                }
+                                else {
+                                    sessions.go("qrc:/gui/legion/SessionView.qml", {})
+                                }
+                            }
+                        }
+
+                        LegionButton {
+                            visible: sessions.session && sessions.session.status === "active"
+                            kind: "secondary"
+                            text: qsTr("Отключиться")
+                            onClicked: stopDialog.open()
                         }
 
                         LegionButton {
@@ -269,5 +342,13 @@ LegionView {
                 }
             }
         }
+    }
+
+    NavigableMessageDialog {
+        id: stopDialog
+        standardButtons: Dialog.Yes | Dialog.No
+        text: qsTr("Отключиться от сессии? Списание остановится, остаток баланса " +
+                   "сохранится.")
+        onAccepted: sessions.stopActive()
     }
 }

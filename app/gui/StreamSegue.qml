@@ -20,6 +20,7 @@ Item {
     // legacy direct stream, which must not touch billing.
     property string leaseId : ""
     property bool leaseEnded : false
+    property bool endedReported : false
 
     function stageStarting(stage)
     {
@@ -108,11 +109,29 @@ Item {
         }
     }
 
+    function reportStreamEnded()
+    {
+        if (endedReported || leaseId.length === 0) {
+            return
+        }
+        endedReported = true
+        try {
+            if (typeof streamLauncher !== "undefined" && streamLauncher &&
+                    typeof streamLauncher.notifyStreamEnded === "function") {
+                streamLauncher.notifyStreamEnded(leaseId)
+            }
+        }
+        catch (error) {
+            console.warn("Cannot report the stream end:", error)
+        }
+    }
+
     function quitStarting()
     {
         // Host/gamepad quit destroys this page via stackView.replace(), so the
         // lease must be ended here; sessionFinished() may never run.
         endLease()
+        reportStreamEnded()
 
         // Avoid the push transition animation
         var component = Qt.createComponent("QuitSegue.qml")
@@ -137,6 +156,7 @@ Item {
         if (!quitAfter) {
             stackView.pop()
         }
+        reportStreamEnded()
 
         if (quitAfter && !streamSegueErrorDialog.text) {
             // If this was a CLI launch without errors, exit now

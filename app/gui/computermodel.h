@@ -52,6 +52,10 @@ public:
 
     Q_INVOKABLE void renameComputer(int computerIndex, QString name);
 
+    // Resolve a discovered host by stable UUID or by any known address.
+    // Returns -1 when it is not in the current model.
+    Q_INVOKABLE int indexOfHost(const QString &uuid, const QString &address) const;
+
     Q_INVOKABLE Session* createSessionForCurrentGame(int computerIndex);
 
 signals:
