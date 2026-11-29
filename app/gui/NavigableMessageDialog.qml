@@ -21,80 +21,69 @@ NavigableDialog {
     // Initial focus is owned by NavigableDialog: it targets the affirmative
     // action, and never Help or a destructive action.
 
-    RowLayout {
-        width: dialog.availableWidth
-        spacing: Theme.spaceL
+    // The base dialog renders its own header above the body. The message body
+    // owns the heading here so the title, body and help text share one column
+    // and one spacing rhythm, like the product notice popup.
+    header: null
 
+    contentItem: ColumnLayout {
+        width: dialog.availableWidth
+        spacing: Theme.spaceM
+
+        Label {
+            id: dialogTitle
+            Layout.fillWidth: true
+            visible: dialog.title.length > 0
+            text: dialog.title
+            color: dialog.accentColor
+            font.pointSize: Theme.fontTitle
+            font.bold: true
+            wrapMode: Text.Wrap
+        }
+
+        // No placeholder badge and no reserved space: the spinner occupies a
+        // row only while a long operation is actually running.
         BusyIndicator {
             id: dialogSpinner
             visible: false
             running: visible
-            Layout.preferredWidth: 44
-            Layout.preferredHeight: 44
+            Layout.alignment: Qt.AlignLeft
+            Layout.preferredWidth: 36
+            Layout.preferredHeight: 36
         }
 
-        Rectangle {
-            id: dialogBadge
-            visible: !dialog.showSpinner
-            Layout.preferredWidth: 44
-            Layout.preferredHeight: 44
-            radius: width / 2
-            color: Theme.panelAlt
-            border.width: 1
-            border.color: dialog.accentColor
-
-            Image {
-                id: dialogImage
-                anchors.fill: parent
-                anchors.margins: 8
-                fillMode: Image.PreserveAspectFit
-                visible: source.toString().length > 0
-            }
-
-            Label {
-                anchors.centerIn: parent
-                visible: !dialogImage.visible
-                text: (dialog.standardButtons & Dialog.Yes) ? "?" : "!"
-                color: dialog.accentColor
-                font.pointSize: Theme.fontTitle
-                font.bold: true
-            }
+        // Optional result image (network test outcome). Sits on its own row,
+        // left aligned, and disappears with no gap when no source is set.
+        Image {
+            id: dialogImage
+            Layout.alignment: Qt.AlignLeft
+            Layout.preferredWidth: 36
+            Layout.preferredHeight: 36
+            fillMode: Image.PreserveAspectFit
+            visible: source.toString().length > 0
         }
 
-        ColumnLayout {
+        SelectableText {
+            property string dialogText
+
+            id: dialogLabel
             Layout.fillWidth: true
-            spacing: Theme.spaceXs
+            visible: dialogText.length > 0
+            text: dialogText
+            color: Theme.text
+            font.pointSize: Theme.fontBody
+            wrapMode: TextEdit.Wrap
+        }
 
-            Label {
-                text: qsTr("LEGIONGAMES")
-                color: Theme.accent
-                font.pointSize: Theme.fontSmall
-                font.bold: true
-                font.letterSpacing: 1.5
-            }
-
-            SelectableText {
-                property string dialogText
-
-                id: dialogLabel
-                Layout.fillWidth: true
-                visible: text.length > 0
-                text: dialogText
-                color: Theme.text
-                font.pointSize: Theme.fontBody
-                wrapMode: TextEdit.Wrap
-            }
-
-            SelectableText {
-                id: helpLabel
-                Layout.fillWidth: true
-                visible: !!(dialog.helpText && dialog.helpText.length > 0
-                            && (dialog.standardButtons & Dialog.Help))
-                text: dialog.helpText ? dialog.helpText : ""
-                color: Theme.textMuted
-                font.pointSize: Theme.fontSmall
-                wrapMode: TextEdit.Wrap
-            }
+        SelectableText {
+            id: helpLabel
+            Layout.fillWidth: true
+            visible: !!(dialog.helpText && dialog.helpText.length > 0
+                        && (dialog.standardButtons & Dialog.Help))
+            text: dialog.helpText ? dialog.helpText : ""
+            color: Theme.textMuted
+            font.pointSize: Theme.fontSmall
+            wrapMode: TextEdit.Wrap
         }
     }
 
