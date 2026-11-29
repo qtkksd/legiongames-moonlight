@@ -26,6 +26,7 @@
         <file>gui/legion/LegionView.qml</file>
         <file>gui/legion/NeonFrame.qml</file>
         <file>gui/legion/LegionButton.qml</file>
+        <file>gui/legion/LegionDialogButtonBox.qml</file>
         <file>gui/legion/StatusPill.qml</file>
         <file>gui/legion/ErrorBanner.qml</file>
         <file>gui/legion/NotificationCenter.qml</file>

@@ -2,6 +2,9 @@ import QtQuick 2.0
 import QtQuick.Controls 2.2
 import QtQuick.Layouts 1.2
 
+import "legion"
+import "legion/Theme.js" as Theme
+
 NavigableDialog {
     id: dialog
 
@@ -21,58 +24,83 @@ NavigableDialog {
     }
 
     RowLayout {
-        spacing: 10
+        spacing: Theme.spaceL
 
         BusyIndicator {
             id: dialogSpinner
             visible: false
             running: visible
+            Layout.preferredWidth: 44
+            Layout.preferredHeight: 44
         }
 
-        Image {
-            id: dialogImage
-            source: (standardButtons & Dialog.Yes) ?
-                        "qrc:/res/baseline-help_outline-24px.svg" :
-                        "qrc:/res/baseline-error_outline-24px.svg"
-            sourceSize {
-                // The icon should be square so use the height as the width too
-                width: 50
-                height: 50
+        Rectangle {
+            id: dialogBadge
+            visible: !dialog.showSpinner
+            Layout.preferredWidth: 44
+            Layout.preferredHeight: 44
+            radius: width / 2
+            color: Theme.panelAlt
+            border.width: 1
+            border.color: Theme.accent
+
+            Image {
+                id: dialogImage
+                anchors.fill: parent
+                anchors.margins: 8
+                fillMode: Image.PreserveAspectFit
+                visible: source.toString().length > 0
             }
-            visible: !showSpinner
+
+            Label {
+                anchors.centerIn: parent
+                visible: !dialogImage.visible
+                text: (dialog.standardButtons & Dialog.Yes) ? "?" : "!"
+                color: Theme.accent
+                font.pointSize: Theme.fontTitle
+                font.bold: true
+            }
         }
 
-        Label {
-            property string dialogText
+        ColumnLayout {
+            Layout.fillWidth: true
+            spacing: Theme.spaceXs
 
-            id: dialogLabel
-            text: dialogText + ((helpText && (standardButtons & Dialog.Help)) ? (helpTextSeparator + helpText) : "")
-            wrapMode: Text.Wrap
-            elide: Label.ElideRight
+            Label {
+                text: qsTr("LEGIONGAMES")
+                color: Theme.accent
+                font.pointSize: Theme.fontSmall
+                font.bold: true
+                font.letterSpacing: 1.5
+            }
 
-            // Cap the width so the dialog doesn't grow horizontally forever. This
-            // will cause word wrap to kick in.
-            Layout.maximumWidth: 400
-            Layout.maximumHeight: 400
+            Label {
+                property string dialogText
+
+                id: dialogLabel
+                text: dialogText + ((dialog.helpText && (dialog.standardButtons & Dialog.Help))
+                                    ? (dialog.helpTextSeparator + dialog.helpText) : "")
+                color: Theme.text
+                font.pointSize: Theme.fontBody
+                wrapMode: Text.Wrap
+                elide: Label.ElideRight
+
+                // Cap the width so the dialog doesn't grow horizontally forever.
+                // This will cause word wrap to kick in.
+                Layout.fillWidth: true
+                Layout.maximumWidth: 420
+                Layout.maximumHeight: 400
+            }
         }
     }
 
-    footer: DialogButtonBox {
+    footer: LegionDialogButtonBox {
         id: dialogButtonBox
         standardButtons: dialog.standardButtons
 
-        delegate: Button {
-            flat: true
-
-            Keys.onReturnPressed: clicked()
-            Keys.onEnterPressed: clicked()
-            Keys.onRightPressed: nextItemInFocusChain(true).forceActiveFocus(Qt.TabFocus)
-            Keys.onLeftPressed: nextItemInFocusChain(false).forceActiveFocus(Qt.TabFocus)
-        }
-
         onHelpRequested: {
-            Qt.openUrlExternally(helpUrl)
-            close()
+            Qt.openUrlExternally(dialog.helpUrl)
+            dialog.close()
         }
     }
 }
