@@ -21,6 +21,13 @@ LegionView {
     property string historyError: ""
     property string pendingCursor: ""
 
+    property int historyPage: 0
+    readonly property int historyPageSize: 10
+    readonly property int historyPageCount: Math.max(1,
+        Math.ceil(historyItems.length / historyPageSize))
+    readonly property var visibleHistory: historyItems.slice(
+        historyPage * historyPageSize, (historyPage + 1) * historyPageSize)
+
     function activate() {
         if (shell) {
             shell.refreshWallet()
@@ -42,6 +49,7 @@ LegionView {
             historyCursor = ""
             pendingCursor = ""
             historyLoaded = false
+            historyPage = 0
         }
         historyLoading = true
         historyError = ""
@@ -57,6 +65,25 @@ LegionView {
         }
         pendingCursor = historyCursor
         loadHistory(false)
+    }
+
+    function previousHistoryPage() {
+        if (historyPage > 0) {
+            historyPage -= 1
+        }
+    }
+
+    function nextHistoryPage() {
+        if (historyPage < historyPageCount - 1) {
+            historyPage += 1
+        }
+    }
+
+    // Appending a server page must not jump the user back to the first page;
+    // only clamp when the list shrank or the current page no longer exists.
+    onHistoryItemsChanged: {
+        historyPage = Math.max(0,
+            Math.min(historyPage, historyPageCount - 1))
     }
 
     function historyClubName(item) {
@@ -327,7 +354,7 @@ LegionView {
                     }
 
                     Repeater {
-                        model: wallet.historyItems
+                        model: wallet.visibleHistory
 
                         delegate: Rectangle {
                             Layout.fillWidth: true
@@ -396,9 +423,20 @@ LegionView {
                     LegionButton {
                         Layout.alignment: Qt.AlignHCenter
                         kind: "secondary"
-                        visible: wallet.historyCursor.length > 0
+                        visible: wallet.historyPage === wallet.historyPageCount - 1 &&
+                                 wallet.historyCursor.length > 0
                         text: qsTr("Показать ещё")
                         onClicked: wallet.loadMoreHistory()
+                    }
+
+                    PageFooter {
+                        Layout.fillWidth: true
+                        page: wallet.historyPage
+                        pageCount: wallet.historyPageCount
+                        pageSize: wallet.historyPageSize
+                        total: wallet.historyItems.length
+                        onPrevious: wallet.previousHistoryPage()
+                        onNext: wallet.nextHistoryPage()
                     }
                 }
             }
