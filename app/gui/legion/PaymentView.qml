@@ -299,11 +299,8 @@ LegionView {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.margins: Theme.spaceXl
-        showBack: true
-        backText: qsTr("Назад")
         title: qsTr("Пополнение")
         subtitle: payment.clubName
-        onBack: payment.goBack()
     }
 
     LegionScrollView {

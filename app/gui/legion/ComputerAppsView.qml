@@ -216,18 +216,8 @@ LegionView {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.margins: Theme.spaceXl
-        showBack: true
-        backText: qsTr("Компьютеры")
         title: apps.computerName
         subtitle: qsTr("Выберите приложение")
-        onBack: {
-            if (apps.shell && apps.shell.pageHistory.length > 0) {
-                apps.goBack()
-            }
-            else {
-                apps.goSection("computers")
-            }
-        }
     }
 
     LegionScrollView {

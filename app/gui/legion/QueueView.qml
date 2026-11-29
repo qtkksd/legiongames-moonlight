@@ -151,11 +151,8 @@ LegionView {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.margins: Theme.spaceXl
-        showBack: true
-        backText: qsTr("Назад")
         title: qsTr("Очередь")
         subtitle: queue.clubName.length > 0 ? queue.clubName : qsTr("Свободных ПК нет")
-        onBack: queue.goBack()
     }
 
     LegionScrollView {

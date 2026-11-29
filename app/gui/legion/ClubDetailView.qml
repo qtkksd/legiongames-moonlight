@@ -212,11 +212,8 @@ LegionView {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.margins: Theme.spaceXl
-        showBack: true
-        backText: qsTr("Клубы")
         title: detail.clubName
         subtitle: detail.club && detail.club.address ? detail.club.address : ""
-        onBack: detail.goBack()
     }
 
     LegionScrollView {

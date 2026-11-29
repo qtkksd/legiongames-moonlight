@@ -382,13 +382,10 @@ LegionView {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.margins: Theme.spaceXl
-        showBack: true
-        backText: qsTr("Главная")
         title: qsTr("Сессия")
         subtitle: sessionView.hasSession
                   ? qsTr("%1 · %2").arg(sessionView.clubName).arg(Api.sessionStatusText(sessionView.status))
                   : qsTr("Нет активной сессии")
-        onBack: sessionView.goBack()
     }
 
     LegionScrollView {
