@@ -854,6 +854,7 @@ LegionView {
 
     NavigableMessageDialog {
         id: reissueDialog
+        title: qsTr("Перевыпустить набор")
         standardButtons: Dialog.Yes | Dialog.No
         text: qsTr("Перевыпустить набор? Старые восемь слов перестанут работать.")
         onAccepted: account.reissueKit()
@@ -861,6 +862,9 @@ LegionView {
 
     NavigableMessageDialog {
         id: transferDialog
+        title: qsTr("Восстановить аккаунт")
+        tone: "danger"
+        destructive: true
         standardButtons: Dialog.Yes | Dialog.No
         text: qsTr("Восстановить аккаунт на этом ПК? Текущее устройство будет отозвано, " +
                    "а для входа понадобятся имя аккаунта и восемь слов.")
@@ -869,6 +873,7 @@ LegionView {
 
     NavigableMessageDialog {
         id: logoutDialog
+        title: qsTr("Выйти из аккаунта")
         standardButtons: Dialog.Yes | Dialog.No
         text: qsTr("Выйти из аккаунта на этом ПК? Сессия игры, если она активна, " +
                    "продолжит списывать время.")
@@ -878,6 +883,8 @@ LegionView {
     NavigableDialog {
         id: deleteDialog
         title: qsTr("Удаление аккаунта")
+        tone: "danger"
+        destructive: true
         standardButtons: Dialog.Ok | Dialog.Cancel
         onOpened: {
             deleteHandle.text = account.handle

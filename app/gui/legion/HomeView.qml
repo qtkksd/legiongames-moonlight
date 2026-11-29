@@ -857,6 +857,7 @@ LegionView {
 
     NavigableMessageDialog {
         id: stopDialog
+        title: qsTr("Завершить сессию")
         standardButtons: Dialog.Yes | Dialog.No
         text: qsTr("Завершить сессию? Списание остановится, остаток баланса сохранится.")
         onAccepted: {

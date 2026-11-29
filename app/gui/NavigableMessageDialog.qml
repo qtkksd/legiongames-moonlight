@@ -14,18 +14,15 @@ NavigableDialog {
 
     property string helpText
     property string helpUrl : "https://github.com/moonlight-stream/moonlight-docs/wiki/Troubleshooting"
+    // Kept for call-site compatibility. Help text is now its own muted,
+    // selectable line instead of being appended to the message.
     property string helpTextSeparator : " "
 
-    onOpened: {
-        // Keep keyboard focus usable without painting the Tab-style focus ring
-        // on the initial button; the ring appears only after real Tab focus.
-        if (dialogButtonBox.count > 0) {
-            dialogButtonBox.itemAt(dialogButtonBox.count - 1)
-                .forceActiveFocus(Qt.OtherFocusReason)
-        }
-    }
+    // Initial focus is owned by NavigableDialog: it targets the affirmative
+    // action, and never Help or a destructive action.
 
     RowLayout {
+        width: dialog.availableWidth
         spacing: Theme.spaceL
 
         BusyIndicator {
@@ -44,7 +41,7 @@ NavigableDialog {
             radius: width / 2
             color: Theme.panelAlt
             border.width: 1
-            border.color: Theme.accent
+            border.color: dialog.accentColor
 
             Image {
                 id: dialogImage
@@ -58,7 +55,7 @@ NavigableDialog {
                 anchors.centerIn: parent
                 visible: !dialogImage.visible
                 text: (dialog.standardButtons & Dialog.Yes) ? "?" : "!"
-                color: Theme.accent
+                color: dialog.accentColor
                 font.pointSize: Theme.fontTitle
                 font.bold: true
             }
@@ -76,22 +73,27 @@ NavigableDialog {
                 font.letterSpacing: 1.5
             }
 
-            Label {
+            SelectableText {
                 property string dialogText
 
                 id: dialogLabel
-                text: dialogText + ((dialog.helpText && (dialog.standardButtons & Dialog.Help))
-                                    ? (dialog.helpTextSeparator + dialog.helpText) : "")
+                Layout.fillWidth: true
+                visible: text.length > 0
+                text: dialogText
                 color: Theme.text
                 font.pointSize: Theme.fontBody
-                wrapMode: Text.Wrap
-                elide: Label.ElideRight
+                wrapMode: TextEdit.Wrap
+            }
 
-                // Cap the width so the dialog doesn't grow horizontally forever.
-                // This will cause word wrap to kick in.
+            SelectableText {
+                id: helpLabel
                 Layout.fillWidth: true
-                Layout.maximumWidth: 420
-                Layout.maximumHeight: 400
+                visible: !!(dialog.helpText && dialog.helpText.length > 0
+                            && (dialog.standardButtons & Dialog.Help))
+                text: dialog.helpText ? dialog.helpText : ""
+                color: Theme.textMuted
+                font.pointSize: Theme.fontSmall
+                wrapMode: TextEdit.Wrap
             }
         }
     }

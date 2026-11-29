@@ -337,6 +337,7 @@ CenteredGridView {
     NavigableMessageDialog {
         id: deletePcDialog
         // don't allow edits to the rest of the window while open
+        destructive: true
         property int pcIndex : -1
         property string pcName : ""
         text: qsTr("Are you sure you want to remove '%1'?").arg(pcName)

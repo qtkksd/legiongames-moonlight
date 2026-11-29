@@ -390,6 +390,7 @@ LegionView {
 
     NavigableMessageDialog {
         id: leaveDialog
+        title: queue.ready ? qsTr("Пропустить слот") : qsTr("Покинуть очередь")
         standardButtons: Dialog.Yes | Dialog.No
         text: queue.ready
               ? qsTr("Пропустить слот? Место перейдёт следующему в очереди.")

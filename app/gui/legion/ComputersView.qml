@@ -527,6 +527,8 @@ LegionView {
 
     NavigableMessageDialog {
         id: forgetDialog
+        title: qsTr("Забыть компьютер")
+        destructive: true
         standardButtons: Dialog.Yes | Dialog.No
         text: qsTr("Забыть компьютер «%1»?").arg(computers.pendingForgetName)
         onAccepted: {
