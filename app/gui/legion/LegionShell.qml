@@ -415,9 +415,10 @@ Item {
             }
         }
         else if (section === "clubs") {
+            var detailSlug = visibleClubSlug()
             if (pageSource.indexOf("ClubDetailView.qml") >= 0 &&
-                    pageParams && pageParams.slug) {
-                refreshClub(String(pageParams.slug), false)
+                    detailSlug.length > 0) {
+                refreshClub(detailSlug, false)
                 refreshWallet(false)
             }
             else {
@@ -436,6 +437,28 @@ Item {
             refreshGamification(false)
             refreshAccountSummary(false)
         }
+    }
+
+    // The detail page is also opened with only `clubId` (the payment return
+    // button and the wallet flow), so `pageParams.slug` is not always present.
+    // Fall back to the slug of the club the visible page already renders, and
+    // finally to the cached catalog entry for the routed clubId. A route with
+    // neither slug nor clubId keeps the catalog branch.
+    function visibleClubSlug() {
+        if (pageParams && pageParams.slug) {
+            return String(pageParams.slug)
+        }
+        var page = pageLoader.item
+        if (page && page.club && page.club.slug) {
+            return String(page.club.slug)
+        }
+        if (pageParams && pageParams.clubId !== undefined) {
+            var cached = clubById(pageParams.clubId)
+            if (cached && cached.slug) {
+                return String(cached.slug)
+            }
+        }
+        return ""
     }
 
     // A stream ending is an important boundary: the lease stays active, but

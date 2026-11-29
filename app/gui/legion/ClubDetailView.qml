@@ -112,6 +112,28 @@ LegionView {
         }
     }
 
+    // Single revalidation path for the per-minute timer, the "Обновить"
+    // button and the stale banner. The slug comes from the route first and
+    // from the already rendered club second, because the page can be opened
+    // with only `clubId` (the payment return button) and still has to
+    // revalidate the club it shows.
+    function refreshDetail() {
+        var slug = params && params.slug ? String(params.slug) : ""
+        if (slug.length === 0 && club && club.slug) {
+            slug = String(club.slug)
+        }
+        if (slug.length === 0) {
+            return
+        }
+        if (shell) {
+            shell.refreshClub(slug, true)
+            shell.refreshWallet(false)
+        }
+        else {
+            Api.getClub(api, slug)
+        }
+    }
+
     function focusFirst() {
         playButton.forceActiveFocus()
     }
@@ -203,6 +225,21 @@ LegionView {
                 }
             }
         }
+    }
+
+    // The shell re-reads the visible page every 10 s, but only from its
+    // `clubs` section and only when it knows the route slug; the detail page
+    // is also reached with `clubId` alone and from the wallet/payment flow,
+    // where that branch is skipped. This page-owned timer forces one detail
+    // revalidation per minute, so it does not depend on the shell's routing
+    // state. It shares refreshDetail() with the manual button.
+    Timer {
+        id: detailRefreshTimer
+        interval: 60000
+        repeat: true
+        running: detail.visible
+        triggeredOnStart: false
+        onTriggered: detail.refreshDetail()
     }
 
     PageHeader {
@@ -338,16 +375,7 @@ LegionView {
                 text: qsTr("Данные устарели. Обновите список.")
                 detail: qsTr("Цены и доступность показаны по состоянию на %1.").arg(Theme.timeText(detail.updatedAt))
                 canRetry: true
-                onRetry: {
-                    if (detail.club && detail.club.slug) {
-                        if (detail.shell) {
-                            detail.shell.refreshClub(detail.club.slug, true)
-                        }
-                        else {
-                            Api.getClub(detail.api, detail.club.slug)
-                        }
-                    }
-                }
+                onRetry: detail.refreshDetail()
             }
 
             Row {
@@ -608,19 +636,7 @@ LegionView {
                     LegionButton {
                         kind: "ghost"
                         text: qsTr("Обновить")
-                        onClicked: {
-                            if (detail.club && detail.club.slug) {
-                                if (detail.shell) {
-                                    detail.shell.refreshClub(detail.club.slug, true)
-                                }
-                                else {
-                                    Api.getClub(detail.api, detail.club.slug)
-                                }
-                            }
-                            if (detail.shell) {
-                                detail.shell.refreshWallet(true)
-                            }
-                        }
+                        onClicked: detail.refreshDetail()
                     }
                 }
             }
