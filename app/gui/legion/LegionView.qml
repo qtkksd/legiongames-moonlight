@@ -63,6 +63,27 @@ Item {
                                         : ""
 
     // Overridden by concrete pages.
+    // Set by the page's main scrollable (LegionScrollView, ListView or
+    // Flickable). The shell forwards wheel events that reach it (gutters,
+    // header, empty margins) to this object.
+    property var pageScroll: null
+
+    function scrollPageBy(deltaY) {
+        if (!pageScroll) {
+            return
+        }
+        var view = pageScroll
+        var maxY = Math.max(0, Number(view.contentHeight || 0) - Number(view.height || 0))
+        if (maxY <= 0) {
+            return
+        }
+        var nextY = Number(view.contentY || 0) + Number(deltaY || 0)
+        view.contentY = Math.max(0, Math.min(maxY, nextY))
+        if (typeof view.returnToBounds === "function") {
+            view.returnToBounds()
+        }
+    }
+
     function activate() {
     }
 

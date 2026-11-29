@@ -58,6 +58,8 @@ LegionView {
         clubList.positionViewAtBeginning()
     }
 
+    Component.onCompleted: pageScroll = clubList
+
     onRowsChanged: {
         page = Math.min(page, pageCount - 1)
         clubList.currentIndex = 0

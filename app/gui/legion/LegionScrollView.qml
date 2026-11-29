@@ -22,4 +22,13 @@ ScrollView {
         y: control.topPadding
         height: control.availableHeight
     }
+
+    // Register the main page scroll with the owning LegionView. The inner
+    // diagnostics ScrollView has a non-page parent and is intentionally
+    // skipped.
+    Component.onCompleted: {
+        if (parent && parent.pageScroll !== undefined && parent.pageScroll === null) {
+            parent.pageScroll = control.contentItem
+        }
+    }
 }

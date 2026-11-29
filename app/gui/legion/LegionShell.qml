@@ -1292,6 +1292,47 @@ Item {
                         running: shell.pageSource.length === 0
                         visible: running
                     }
+
+                    // The page is centered at contentMaxWidth. These transparent
+                    // strips cover the left/right gutters so the wheel scrolls
+                    // the visible page even when the pointer is outside its
+                    // content. The page's own ScrollView and nested controls
+                    // still consume wheel events when hovered.
+                    MouseArea {
+                        anchors.left: parent.left
+                        anchors.right: pageLoader.left
+                        anchors.top: parent.top
+                        anchors.bottom: parent.bottom
+                        acceptedButtons: Qt.NoButton
+                        hoverEnabled: true
+                        onWheel: {
+                            if (!pageLoader.item || !pageLoader.item.scrollPageBy) {
+                                return
+                            }
+                            var dy = wheel.pixelDelta.y !== 0
+                                     ? wheel.pixelDelta.y
+                                     : wheel.angleDelta.y * 0.5
+                            pageLoader.item.scrollPageBy(-dy)
+                        }
+                    }
+
+                    MouseArea {
+                        anchors.left: pageLoader.right
+                        anchors.right: parent.right
+                        anchors.top: parent.top
+                        anchors.bottom: parent.bottom
+                        acceptedButtons: Qt.NoButton
+                        hoverEnabled: true
+                        onWheel: {
+                            if (!pageLoader.item || !pageLoader.item.scrollPageBy) {
+                                return
+                            }
+                            var dy = wheel.pixelDelta.y !== 0
+                                     ? wheel.pixelDelta.y
+                                     : wheel.angleDelta.y * 0.5
+                            pageLoader.item.scrollPageBy(-dy)
+                        }
+                    }
                 }
             }
         }

@@ -45,6 +45,8 @@ LegionView {
                                             ? ageNotice
                                             : qsTr("Сервис предназначен для лиц старше 18 лет.")
 
+    Component.onCompleted: pageScroll = recoveryFlickable
+
     function activate() {
         handleField.forceActiveFocus()
         clearError()
@@ -106,6 +108,7 @@ LegionView {
     }
 
     Flickable {
+        id: recoveryFlickable
         anchors.fill: parent
         anchors.margins: Theme.spaceXl
         contentWidth: width
