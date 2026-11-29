@@ -19,6 +19,9 @@ LegionView {
     property string computerName: ""
     property string computerUuid: ""
     property string leaseId: ""
+    // True only for the leased club PC. LAN hosts are ordinary Moonlight
+    // targets and do not require a club lease.
+    property bool legionGames: false
     // Start the fixed desktop app as soon as the host app list is available.
     // Used by the sessions page and by the post-PIN flow.
     property bool autostartDesktop: false
@@ -39,12 +42,15 @@ LegionView {
         return appLeaseValid()
     }
 
-    // A stream may start only for the active lease, on the machine bound to
-    // it. The server enforces the same rule; this guard keeps the UI from
-    // offering a launch that would bypass billing.
+    // A club stream may start only for the active lease, on the machine bound
+    // to it. LAN hosts are ordinary Moonlight targets and are not billed by
+    // the club controller.
     function appLeaseValid() {
         // dependency on manager changes
         var revision = leaseContextRevision
+        if (!legionGames) {
+            return true
+        }
         if (leaseId.length === 0 || !session) {
             return false
         }
@@ -80,11 +86,13 @@ LegionView {
                        ? String(params.computerUuid) : ""
         var nextLease = params && params.leaseId !== undefined
                         ? String(params.leaseId) : ""
+        var nextLegion = params && params.legionGames === true
         var nextAutostart = params && params.autostartDesktop === true
 
         var changed = nextIndex !== computerIndex ||
                       nextLease !== leaseId ||
-                      nextUuid !== computerUuid
+                      nextUuid !== computerUuid ||
+                      nextLegion !== legionGames
 
         autostartDesktop = nextAutostart
         autostartDone = false
@@ -94,6 +102,7 @@ LegionView {
         computerName = nextName
         computerUuid = nextUuid
         leaseId = nextLease
+        legionGames = nextLegion
 
         if (computerIndex < 0) {
             showError("computer_not_selected", qsTr("Компьютер не выбран."), "apps")

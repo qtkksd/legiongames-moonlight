@@ -143,11 +143,14 @@ LegionView {
     }
 
     function openApps(index, name, uuid) {
+        // This path is for LAN hosts only. Club PCs are opened through the
+        // session page and never expose the app list.
         go("qrc:/gui/legion/ComputerAppsView.qml", {
                computerIndex: index,
                computerName: name,
                computerUuid: uuid,
-               leaseId: computers.leaseId
+               leaseId: "",
+               legionGames: false
            })
     }
 
@@ -167,27 +170,36 @@ LegionView {
         if (!card) {
             return
         }
-        if (!sessionLive) {
-            // No lease means no streaming. Discovered hosts stay inventory-only
-            // so a reachable club PC can never bypass the session/billing flow.
-            showError("lease_required",
-                      qsTr("Запуск доступен только в активной сессии клуба. Начните сессию."),
-                      "computer")
-            return
-        }
-        if (!leaseActive) {
-            showError("lease_pending",
-                      qsTr("Компьютер ещё готовится. Дождитесь подключения."),
-                      "computer")
+
+        // The leased club PC (LegionGames/NetBird) is controlled from the
+        // single session page. It never opens the app list directly.
+        if (card.currentSession) {
+            if (!sessionLive) {
+                showError("lease_required",
+                          qsTr("Запуск доступен только в активной сессии клуба. Начните сессию."),
+                          "computer")
+                return
+            }
+            if (!leaseActive) {
+                showError("lease_pending",
+                          qsTr("Компьютер ещё готовится. Дождитесь подключения."),
+                          "computer")
+            }
             go("qrc:/gui/legion/SessionView.qml", {})
             return
         }
-        if (!card.currentSession) {
+
+        // A discovered LegionGames PC that is not the current lease is not a
+        // launch route; only the session host may be streamed.
+        if (card.legion) {
             showError("lease_required",
                       qsTr("Этот ПК не входит в вашу сессию. Запуск доступен только на ПК сессии."),
                       "computer")
             return
         }
+
+        // LAN hosts are ordinary Moonlight targets: open the app list (with
+        // pairing first when needed) without requiring a club lease.
         if (card.statusUnknown) {
             showError("computer_searching", qsTr("Компьютер ещё ищется."),
                       "computer")
@@ -206,8 +218,6 @@ LegionView {
             return
         }
         if (!card.paired) {
-            // Pairing is the fallback for the leased PC only. It is never a
-            // route to a stream on some other discovered host.
             startPairing(index, card.computerName)
             return
         }
@@ -224,7 +234,7 @@ LegionView {
             var name = pairingName
             var openAfter = openAppsAfterPair
             pairDialog.close()
-            if (openAfter && index >= 0 && sessionLive && leaseActive) {
+            if (openAfter && index >= 0) {
                 openAppsAfterPair = false
                 openApps(index, name, "")
             }
@@ -398,8 +408,8 @@ LegionView {
 
                     Label {
                         Layout.fillWidth: true
-                        text: qsTr("Запуск игры доступен только на ПК активной сессии клуба. " +
-                                   "Остальные найденные ПК — только для справки.")
+                        text: qsTr("Клубный ПК открывает страницу сессии. " +
+                                   "Для LAN-компьютера открывается список приложений.")
                         color: Theme.textMuted
                         font.pointSize: Theme.fontSmall
                         wrapMode: Text.Wrap

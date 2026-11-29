@@ -107,6 +107,7 @@ LegionView {
                computerName: pcName,
                computerUuid: "",
                leaseId: String(session.id),
+               legionGames: true,
                autostartDesktop: true
            })
         return true
