@@ -26,6 +26,10 @@ LegionView {
     property bool pendingStreamLaunch: false
     // Bumped by a slow timer only so elapsedSeconds re-evaluates.
     property int elapsedTick: 0
+    // Last displayed elapsed minute that triggered a wallet refresh. The 1s
+    // tick only calls the API when this changes, so the balance follows the
+    // visible clock instead of an independent 60s timer.
+    property int lastWalletMinute: -1
     property bool startRequested: false
     property ComputerModel computerModel: createModel()
 
@@ -154,6 +158,10 @@ LegionView {
         }
         return Math.max(0, Math.floor((Date.now() - sessionStartMs) / 1000))
     }
+
+    // A new session (or any status change) starts a new refresh cadence: the
+    // first active tick refreshes the wallet, then once per displayed minute.
+    onStatusChanged: lastWalletMinute = -1
 
     function createModel() {
         var model = Qt.createQmlObject(
@@ -621,18 +629,18 @@ LegionView {
         interval: 1000
         repeat: true
         running: sessionView.active
-        onTriggered: sessionView.elapsedTick++
-    }
-
-    // Balance is authoritative on the server. Re-read it once per minute
-    // while the session is active; the elapsed clock above is local-only.
-    Timer {
-        interval: 60000
-        repeat: true
-        running: sessionView.active
         onTriggered: {
-            if (sessionView.shell) {
-                sessionView.shell.refreshWallet(true)
+            sessionView.elapsedTick++
+
+            // Balance is authoritative on the server. Poll it only when the
+            // displayed elapsed minute changes (and once at session start),
+            // so the wallet and the big clock always agree. Never per second.
+            var minute = Math.floor(sessionView.elapsedSeconds / 60)
+            if (minute !== sessionView.lastWalletMinute) {
+                sessionView.lastWalletMinute = minute
+                if (sessionView.shell) {
+                    sessionView.shell.refreshWallet(true)
+                }
             }
         }
     }
@@ -650,6 +658,23 @@ LegionView {
             }
         }
     }
+
+    // ---- big clock column ---------------------------------------------
+    // The elapsed clock and the club balance share a row. Digits have
+    // different widths, so the timer column is measured once from a full
+    // "00:00:00" string and then pinned; the balance never slides sideways
+    // when the clock ticks. The metrics font mirrors the window font
+    // (main.qml) and the timer Label so a theme change cannot make it narrow.
+    TextMetrics {
+        id: elapsedClockMetrics
+        font.family: "Manrope"
+        font.pointSize: Theme.fontIcon
+        font.bold: true
+        text: "00:00:00"
+    }
+    // Measured widest clock plus a small allowance for bounding-rect vs
+    // advance-width differences between Qt versions.
+    readonly property int clockColumnWidth: Math.ceil(elapsedClockMetrics.width) + Theme.spaceL
 
     PageHeader {
         id: header
@@ -951,10 +976,17 @@ LegionView {
                         Layout.fillWidth: true
                         spacing: Theme.spaceXxl
 
+                        // Fixed-width timer column. The balance column sits
+                        // immediately after it, so the timer text must not
+                        // stretch or shrink the row as digits change.
                         ColumnLayout {
                             spacing: 0
+                            Layout.preferredWidth: sessionView.clockColumnWidth
+                            Layout.minimumWidth: sessionView.clockColumnWidth
 
                             Label {
+                                Layout.fillWidth: true
+                                horizontalAlignment: Text.AlignLeft
                                 text: sessionView.active
                                       ? Theme.clock(sessionView.elapsedSeconds)
                                       : (sessionView.pending
