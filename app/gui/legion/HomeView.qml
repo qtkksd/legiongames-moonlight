@@ -579,16 +579,26 @@ LegionView {
                 spacing: Theme.spaceL
 
                 BalancePanel {
+                    id: totalBalance
                     width: (parent.width - Theme.spaceL) / 3
                     title: qsTr("Всего на балансе")
                     balance: Api.totalBalance(home.wallet)
                     bonus: "0"
                     minutes: -1
+                    clickable: true
+                    onClicked: home.goSection("wallet")
                 }
 
                 NeonFrame {
                     width: parent.width - ((parent.width - Theme.spaceL) / 3) - Theme.spaceL
-                    height: walletColumn.implicitHeight + Theme.spaceL * 2
+                    height: Math.max(totalBalance.height,
+                                     walletColumn.implicitHeight + Theme.spaceL * 2)
+                    border.width: 1
+                    border.color: clubBalanceMouse.containsMouse ? Theme.accent : Theme.line
+
+                    Behavior on border.color {
+                        ColorAnimation { duration: 180; easing.type: Easing.OutCubic }
+                    }
 
                     ColumnLayout {
                         id: walletColumn
@@ -596,23 +606,11 @@ LegionView {
                         anchors.margins: Theme.spaceL
                         spacing: Theme.spaceXs
 
-                        RowLayout {
+                        Label {
                             Layout.fillWidth: true
-                            spacing: Theme.spaceM
-
-                            Label {
-                                Layout.fillWidth: true
-                                text: qsTr("Кошелёк по клубам")
-                                color: Theme.textMuted
-                                font.pointSize: Theme.fontBody
-                            }
-
-                            LegionButton {
-                                kind: "secondary"
-                                compact: true
-                                text: qsTr("Пополнить")
-                                onClicked: home.goSection("wallet")
-                            }
+                            text: qsTr("Кошелёк по клубам")
+                            color: Theme.textMuted
+                            font.pointSize: Theme.fontBody
                         }
 
                         Repeater {
@@ -660,6 +658,14 @@ LegionView {
                             color: Theme.textMuted
                             font.pointSize: Theme.fontSmall
                         }
+                    }
+
+                    MouseArea {
+                        id: clubBalanceMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: home.goSection("wallet")
                     }
                 }
             }
