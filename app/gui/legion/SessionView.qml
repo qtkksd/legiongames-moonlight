@@ -953,16 +953,17 @@ LegionView {
                         Layout.fillWidth: true
                         spacing: Theme.spaceXxl
 
-                        // Fixed-width timer column. The balance column sits
-                        // immediately after it, so the timer text must not
-                        // stretch or shrink the row as digits change.
-                        ColumnLayout {
+                        // Fixed-width timer column. A plain Column is used
+                        // deliberately: a fixed-width ColumnLayout containing
+                        // a fillWidth Label makes Qt Quick Layouts emit a
+                        // recursive-rearrange warning. The balance column
+                        // follows immediately, so the clock never shifts it.
+                        Column {
+                            width: sessionView.clockColumnWidth
                             spacing: 0
-                            Layout.preferredWidth: sessionView.clockColumnWidth
-                            Layout.minimumWidth: sessionView.clockColumnWidth
 
                             Label {
-                                Layout.fillWidth: true
+                                width: parent.width
                                 horizontalAlignment: Text.AlignLeft
                                 text: sessionView.active
                                       ? Theme.clock(sessionView.elapsedSeconds)
@@ -977,6 +978,7 @@ LegionView {
                             }
 
                             Label {
+                                width: parent.width
                                 text: sessionView.active
                                       ? qsTr("идёт с начала сессии")
                                       : (sessionView.pending

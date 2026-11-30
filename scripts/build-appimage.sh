@@ -60,6 +60,16 @@ cp $SOURCE_ROOT/THIRD-PARTY-NOTICES.md $DEPLOY_FOLDER/usr/share/doc/moonlight/ |
 cp $SOURCE_ROOT/LICENSE $DEPLOY_FOLDER/usr/share/doc/moonlight/ || fail "GPLv3 copy failed!"
 cp $SOURCE_ROOT/LICENSES/BSD-3-Clause.txt $DEPLOY_FOLDER/usr/share/doc/moonlight/LICENSES/ || fail "Licence copy failed!"
 
+# linuxdeployqt scans QML imports from source files, but the modal backdrop is
+# compiled into qrc and its QtQuick.Effects import is easy to miss. Stage the
+# module explicitly so MultiEffect is available in the AppImage.
+QML_DIR=$(qmake6 -query QT_INSTALL_QML)
+if [ -d "$QML_DIR/QtQuick/Effects" ]; then
+  echo Staging QtQuick.Effects
+  mkdir -p $DEPLOY_FOLDER/usr/qml/QtQuick
+  cp -a "$QML_DIR/QtQuick/Effects" $DEPLOY_FOLDER/usr/qml/QtQuick/
+fi
+
 # We need to manually place SDL3 in our AppImage, since linuxdeployqt
 # cannot see the dependency via ldd when it looks at SDL2-compat.
 echo Staging SDL3 library
