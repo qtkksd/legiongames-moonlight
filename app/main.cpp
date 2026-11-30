@@ -52,6 +52,7 @@
 #include "gui/appmodel.h"
 #include "backend/autoupdatechecker.h"
 #include "backend/computermanager.h"
+#include "backend/notificationsound.h"
 #include "backend/systemproperties.h"
 #include "backend/streamlauncher.h"
 #include "streaming/session.h"
@@ -1046,8 +1047,10 @@ int main(int argc, char *argv[])
     // QML objects that reference it; the context property is set as soon as
     // the engine exists, before load().
     LegionApi legionApi;
+    NotificationSound notificationSound;
     QQmlApplicationEngine engine;
     engine.rootContext()->setContextProperty("legionApi", &legionApi);
+    engine.rootContext()->setContextProperty("notificationSound", &notificationSound);
 
     QString initialView;
     bool hasGUI = true;

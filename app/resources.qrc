@@ -25,6 +25,9 @@
         <file>res/fonts/Manrope-SemiBold.ttf</file>
         <file>res/fonts/Manrope-Bold.ttf</file>
         <file>res/fonts/OFL.txt</file>
+        <file>res/sounds/notice_info.wav</file>
+        <file>res/sounds/notice_warning.wav</file>
+        <file>res/sounds/notice_critical.wav</file>
         <file>languages/qml_de.ts</file>
         <file>languages/qml_de.qm</file>
         <file>languages/qml_fr.ts</file>

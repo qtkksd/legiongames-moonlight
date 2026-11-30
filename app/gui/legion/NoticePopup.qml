@@ -78,6 +78,10 @@ Dialog {
 
     onOpened: {
         centerInParent()
+        if (typeof notificationSound !== "undefined") {
+            notificationSound.play(tone === "danger" ? "critical"
+                                  : (tone === "warning" ? "warning" : "info"))
+        }
         if (actionButton.visible) {
             actionButton.forceActiveFocus(Qt.OtherFocusReason)
         }

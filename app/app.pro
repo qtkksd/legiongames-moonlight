@@ -207,6 +207,7 @@ SOURCES += \
     backend/computermanager.cpp \
     backend/netbirddiscovery.cpp \
     backend/legionconnect.cpp \
+    backend/notificationsound.cpp \
     backend/streamlauncher.cpp \
     backend/boxartmanager.cpp \
     backend/richpresencemanager.cpp \
@@ -266,6 +267,7 @@ HEADERS += \
     backend/computermanager.h \
     backend/netbirddiscovery.h \
     backend/legionconnect.h \
+    backend/notificationsound.h \
     backend/streamlauncher.h \
     backend/boxartmanager.h \
     backend/richpresencemanager.h \
