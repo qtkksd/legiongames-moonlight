@@ -163,6 +163,7 @@ void SessionHealthAgent::configure(const QUrl &apiBaseUrl,
     m_appVersion = appVersion.trimmed();
     m_os = os.trimmed();
     m_initialReportDelayMs = 0;
+    m_lastHealthNoticeState.clear();
     if (m_os.isEmpty()) {
         m_os = defaultOsName();
     }
@@ -653,10 +654,70 @@ int SessionHealthAgent::postReport(QNetworkAccessManager *manager,
             response.value(QStringLiteral("action")).toString();
 
         QVariantMap queuedNotice;
+        const QString healthState =
+            health.value(QStringLiteral("state")).toString();
+        bool stateChanged = false;
+        {
+            QMutexLocker locker(&m_mutex);
+            if (m_lastHealthNoticeState != healthState) {
+                m_lastHealthNoticeState = healthState;
+                stateChanged = true;
+            }
+        }
+
         if (!notice.isEmpty()) {
             QMutexLocker locker(&m_mutex);
             queuedNotice = queueNoticeLocked(
-                notice, action, health.value(QStringLiteral("state")).toString());
+                notice, action, healthState);
+        }
+        else if (stateChanged) {
+            // The server sends a dedicated notice for low balance and club
+            // closing, but the break/health states are only in ``health``.
+            // Synthesize a one-shot in-stream notice for the states that need
+            // an explanation on top of the stream. The QML health banner
+            // receives the same state through healthAction separately.
+            QString code;
+            QString message;
+            if (healthState == QLatin1String("broken_user")) {
+                code = QStringLiteral("broken_user");
+                message = QStringLiteral("Связь потеряна\nПроверьте интернет. Оплата приостановлена.");
+            }
+            else if (healthState == QLatin1String("both_break")) {
+                code = QStringLiteral("both_break");
+                message = QStringLiteral("Нет связи\nПроверьте интернет и питание ПК.");
+            }
+            else if (healthState == QLatin1String("broken_club")) {
+                code = QStringLiteral("broken_club");
+                message = QStringLiteral("Компьютер не отвечает\nСессия будет остановлена.");
+            }
+            else if (healthState == QLatin1String("control_unknown")) {
+                code = QStringLiteral("control_unknown");
+                message = QStringLiteral("Сервер недоступен\nПроверяем состояние сессии.");
+            }
+            else if (healthState == QLatin1String("stream_stall")) {
+                code = QStringLiteral("stream_stall");
+                message = QStringLiteral("Изображение остановилось\nПытаемся восстановить соединение.");
+            }
+            else if (healthState == QLatin1String("degraded")) {
+                code = QStringLiteral("degraded");
+                message = QStringLiteral("Связь нестабильна\nИзображение может тормозить.");
+            }
+            else if (healthState == QLatin1String("prep_failure")) {
+                code = QStringLiteral("prep_failure");
+                message = QStringLiteral("Не удалось подготовить компьютер\nСессия будет остановлена.");
+            }
+            if (!code.isEmpty()) {
+                QJsonObject synthetic;
+                synthetic.insert(QStringLiteral("code"), code);
+                synthetic.insert(QStringLiteral("message"), message);
+                const QString closeAt =
+                    health.value(QStringLiteral("reconnect_deadline")).toString();
+                if (!closeAt.isEmpty()) {
+                    synthetic.insert(QStringLiteral("close_at"), closeAt);
+                }
+                QMutexLocker locker(&m_mutex);
+                queuedNotice = queueNoticeLocked(synthetic, QString(), healthState);
+            }
         }
         if (!queuedNotice.isEmpty()) {
             emit noticeAvailable(queuedNotice);

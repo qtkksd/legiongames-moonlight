@@ -131,6 +131,7 @@ private:
     QString m_appVersion;
     QString m_os;
     QString m_phase = QStringLiteral("preparing");
+    QString m_lastHealthNoticeState;
     QJsonObject m_netbird;
     QJsonObject m_sunshine;
     QJsonObject m_stream;

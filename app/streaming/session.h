@@ -285,7 +285,9 @@ private:
     bool m_NoticeFired15;
     bool m_NoticeFired5;
     bool m_NoticeFiredFinal;
+    bool m_HardStopNoticeShown;
     qint64 m_NoticeHideAtMs;
+    qint64 m_NoticeCloseAtMs;
     bool m_NoticeServerOwned;
     qint64 m_LastSdlNoticePollMs;
     bool m_FirstFrameSeen;

@@ -1,4 +1,5 @@
 #include "session.h"
+#include "backend/notificationsound.h"
 #include "settings/streamingpreferences.h"
 #include "streaming/streamutils.h"
 #include "backend/richpresencemanager.h"
@@ -569,7 +570,9 @@ Session::Session(NvComputer* computer, NvApp& app, StreamingPreferences *prefere
       m_NoticeFired15(false),
       m_NoticeFired5(false),
       m_NoticeFiredFinal(false),
+      m_HardStopNoticeShown(false),
       m_NoticeHideAtMs(0),
+      m_NoticeCloseAtMs(0),
       m_NoticeServerOwned(false),
       m_LastSdlNoticePollMs(0),
       m_FirstFrameSeen(false),
@@ -624,15 +627,64 @@ void Session::checkSessionDeadline()
                 }
             }
 
+            const QString code =
+                notice.value(QStringLiteral("code")).toString();
+            QString sound = QStringLiteral("warning");
+            if (code == QLatin1String("broken_user") ||
+                    code == QLatin1String("broken_club") ||
+                    code == QLatin1String("both_break") ||
+                    code == QLatin1String("stream_stall") ||
+                    code == QLatin1String("prep_failure")) {
+                sound = QStringLiteral("critical");
+            }
+            else if (code == QLatin1String("degraded") ||
+                     code == QLatin1String("control_unknown")) {
+                sound = QStringLiteral("warning");
+            }
+            if (NotificationSound::instance() != nullptr) {
+                NotificationSound::instance()->play(sound);
+            }
             m_OverlayManager.updateOverlayText(Overlay::OverlayNotification,
                                                text.toUtf8().constData());
             m_OverlayManager.setOverlayState(Overlay::OverlayNotification, true);
-            m_NoticeHideAtMs = nowMs + 8000;
+            m_NoticeHideAtMs = nowMs + 10000;
+
+            QString closeValue =
+                notice.value(QStringLiteral("force_close_at")).toString();
+            if (closeValue.isEmpty()) {
+                closeValue = notice.value(QStringLiteral("close_at")).toString();
+            }
+            const QDateTime closeAt =
+                QDateTime::fromString(closeValue, Qt::ISODate);
+            const qint64 nextCloseMs = closeAt.isValid()
+                ? closeAt.toMSecsSinceEpoch() : 0;
+            if (nextCloseMs != m_NoticeCloseAtMs) {
+                m_NoticeCloseAtMs = nextCloseMs;
+                m_HardStopNoticeShown = false;
+            }
             m_NoticeServerOwned = true;
             // The server notice is authoritative for this tick; do not let a
             // simultaneous local threshold overwrite it.
             return;
         }
+    }
+
+    // Ten seconds before the server's stop deadline, give the player one
+    // explicit final warning even if the earlier notice has auto-hidden.
+    if (!m_HardStopNoticeShown && m_NoticeCloseAtMs > 0
+            && nowMs >= m_NoticeCloseAtMs - 10000) {
+        m_HardStopNoticeShown = true;
+        if (NotificationSound::instance() != nullptr) {
+            NotificationSound::instance()->play(QStringLiteral("critical"));
+        }
+        m_OverlayManager.updateOverlayText(
+            Overlay::OverlayNotification,
+            QStringLiteral("Сессия завершится через 10 секунд\nЗавершите игру")
+                .toUtf8().constData());
+        m_OverlayManager.setOverlayState(Overlay::OverlayNotification, true);
+        m_NoticeHideAtMs = nowMs + 10000;
+        m_NoticeServerOwned = true;
+        return;
     }
 
     // A server notice owns the overlay until it auto-hides; the local
