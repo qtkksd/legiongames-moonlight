@@ -195,6 +195,16 @@ Item {
     property string healthNoticeAction: ""
     property string healthNoticeCode: ""
 
+    // Detailed hard-stop popup, scheduled for the server's stop deadline. The
+    // in-stream SDL notice explains the short version while the stream is
+    // still up; this QML popup is what remains afterwards.
+    property string hardStopPopupState: ""
+    property string hardStopPopupTitle: ""
+    property string hardStopPopupText: ""
+    property string hardStopPopupDetail: ""
+    property string hardStopPopupAction: ""
+    property string hardStopPopupDoneCode: ""
+
     // Written recovery kit file (recoveryKitWritten signal)
     property string kitPath: ""
     property bool kitInSyncedFolder: false
@@ -573,10 +583,154 @@ Item {
         if (healthNoticeTimer) {
             healthNoticeTimer.restart()
         }
+        if (noticeCode === "low_balance") {
+            scheduleHardStopPopup(
+                noticeCode,
+                notice.close_at || notice.pending_close_at || "",
+                notice)
+        }
+        else if (noticeCode === "club_closing") {
+            scheduleHardStopPopup(
+                noticeCode,
+                notice.force_close_at || notice.close_at || "",
+                notice)
+        }
+        else if (noticeCode === "session_ending") {
+            scheduleHardStopPopup(
+                noticeCode, notice.close_at || "", notice)
+        }
     }
 
     // Health-state copy from plan 19, 5.5.1. The server state is authoritative;
     // the banner never invents a billing result.
+    function hardStopCopy(code, notice) {
+        var minutes = notice ? Number(notice.minutes_left || 0) : 0
+        if (code === "low_balance") {
+            return {
+                title: qsTr("Баланс заканчивается"),
+                text: qsTr("Сессия остановлена: на следующую минуту не хватило баланса."),
+                detail: qsTr("Пополните кошелёк и запустите сессию снова."),
+                action: "wallet"
+            }
+        }
+        if (code === "club_closing") {
+            return {
+                title: qsTr("Клуб закрывается"),
+                text: qsTr("Сессия остановлена по расписанию клуба."),
+                detail: qsTr("Выберите другой клуб или вернитесь позже."),
+                action: "clubs"
+            }
+        }
+        if (code === "session_ending") {
+            return {
+                title: qsTr("Сессия завершается"),
+                text: qsTr("Время сессии закончилось."),
+                detail: qsTr("Остаток баланса сохранён в кошельке."),
+                action: "session"
+            }
+        }
+        if (code === "broken_user" || code === "both_break") {
+            return {
+                title: qsTr("Связь потеряна"),
+                text: qsTr("Сессия остановлена из-за потери связи с компьютером."),
+                detail: qsTr("Проверьте интернет и запустите сессию снова."),
+                action: "clubs"
+            }
+        }
+        if (code === "broken_club") {
+            return {
+                title: qsTr("Компьютер не отвечает"),
+                text: qsTr("Сессия остановлена: компьютер перестал отвечать."),
+                detail: qsTr("Выберите другой клуб или попробуйте позже."),
+                action: "clubs"
+            }
+        }
+        if (code === "stream_stall") {
+            return {
+                title: qsTr("Изображение остановилось"),
+                text: qsTr("Сессия остановлена: поток не восстановился."),
+                detail: qsTr("Запустите сессию снова, чтобы продолжить."),
+                action: "clubs"
+            }
+        }
+        if (code === "control_unknown") {
+            return {
+                title: qsTr("Сервер недоступен"),
+                text: qsTr("Сессия остановлена: не удалось подтвердить её состояние."),
+                detail: qsTr("Проверьте соединение и попробуйте снова."),
+                action: "clubs"
+            }
+        }
+        if (code === "prep_failure") {
+            return {
+                title: qsTr("Компьютер не подготовлен"),
+                text: qsTr("Сессия остановлена до подключения."),
+                detail: qsTr("Попробуйте другой клуб или повторите позже."),
+                action: "clubs"
+            }
+        }
+        return null
+    }
+
+    function scheduleHardStopPopup(code, atValue, notice) {
+        if (hardStopPopupDoneCode === code && hardStopPopupState === "") {
+            return
+        }
+        var copy = hardStopCopy(code, notice)
+        if (copy === null) {
+            return
+        }
+        var when = atValue ? Theme.parseDate(atValue) : null
+        var delay = when === null ? 0 : Math.max(0, when.getTime() - Date.now())
+        hardStopPopupState = code
+        hardStopPopupTitle = copy.title
+        hardStopPopupText = copy.text
+        hardStopPopupDetail = copy.detail
+        hardStopPopupAction = copy.action
+        hardStopPopupTimer.stop()
+        hardStopPopupTimer.interval = Math.min(2147483647, delay)
+        hardStopPopupTimer.start()
+    }
+
+    function cancelHardStopPopup(code) {
+        if (code === "" || hardStopPopupState === code) {
+            hardStopPopupTimer.stop()
+            hardStopPopupState = ""
+            hardStopPopupDoneCode = ""
+        }
+    }
+
+    function fireHardStopPopup() {
+        if (hardStopPopupState === "" || !shell.notifications) {
+            return
+        }
+        var action = null
+        if (hardStopPopupAction === "wallet") {
+            action = function() { shell.showSection("wallet") }
+        }
+        else if (hardStopPopupAction === "clubs") {
+            action = function() { shell.showSection("clubs") }
+        }
+        else if (hardStopPopupAction === "session") {
+            action = function() { shell.showSection("sessions") }
+        }
+        hardStopPopupDoneCode = hardStopPopupState
+        shell.notifications.notify({
+            tone: "danger",
+            title: hardStopPopupTitle,
+            text: hardStopPopupText,
+            detail: hardStopPopupDetail,
+            actionText: action !== null
+                        ? (hardStopPopupAction === "wallet"
+                           ? qsTr("Пополнить") : qsTr("Открыть"))
+                        : "",
+            action: action,
+            presentation: "popup",
+            dedupeKey: "hardstop|" + hardStopPopupState
+        })
+        hardStopPopupState = ""
+    }
+
     function showHealthAction(action, health) {
         if (!health) {
             return
@@ -653,6 +807,18 @@ Item {
         }
         healthNoticeAction = nextAction
         healthNoticeCode = state
+        if (state === "broken_user" || state === "broken_club" ||
+                state === "both_break" || state === "stream_stall") {
+            scheduleHardStopPopup(
+                state, health.reconnect_deadline || "", null)
+        }
+        else if (action === "stop") {
+            scheduleHardStopPopup(state, "", null)
+        }
+        else if (state === "healthy" || state === "degraded" ||
+                 state === "suspect_user" || state === "suspect_club") {
+            cancelHardStopPopup("")
+        }
         if (healthNoticeTimer) {
             healthNoticeTimer.restart()
         }
@@ -861,11 +1027,17 @@ Item {
                 shell.sessionDirty = false
                 shell.sessionFetchedAt = Date.now()
                 shell.session = op === "session_stop" ? null : Api.sessionOf(data)
+                if (op === "session_start") {
+                    shell.hardStopPopupDoneCode = ""
+                }
                 if (op === "session_stop") {
                     // The lease is gone: tear down its NetBird profile. The
                     // connect material is cleared by LegionApi for the stopped
-                    // lease only.
+                    // lease only. A user-initiated stop must not leave a
+                    // scheduled hard-stop popup behind.
                     shell.dismissHealthNotice()
+                    shell.cancelHardStopPopup("")
+                    shell.hardStopPopupDoneCode = ""
                     ComputerManager.stopLegionConnect()
                 }
                 // If a read is in flight, keep its guard until the reply
@@ -1226,6 +1398,12 @@ Item {
         interval: 12000
         repeat: false
         onTriggered: shell.dismissHealthNotice()
+    }
+
+    Timer {
+        id: hardStopPopupTimer
+        repeat: false
+        onTriggered: shell.fireHardStopPopup()
     }
 
     Timer {
