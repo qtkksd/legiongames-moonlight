@@ -612,9 +612,7 @@ LegionView {
                             id: openSessionButton
                             visible: home.session !== null
                             kind: "primary"
-                            text: home.session && home.session.status === "disconnected"
-                                  ? qsTr("Подключиться снова")
-                                  : qsTr("Открыть сессию")
+                            text: qsTr("Открыть сессию")
                             onClicked: home.go("qrc:/gui/legion/SessionView.qml", {})
                         }
                     }

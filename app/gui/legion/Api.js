@@ -13,7 +13,7 @@
 //   logout, confirmWordsSaved, reissueWords, reprintRecoveryKit, recoverComplete,
 //   refreshMe, getClubs, getClub, getWallet, createTopup, pollIntent,
 //   reissueHandoff, startSession, getCurrentSession, stopSession,
-//   reconnectSession, connectSession, resumeConnectMaterial,
+//   connectSession, resumeConnectMaterial,
 //   clearConnectMaterial, getQueue, joinQueue,
 //   leaveQueue, claimQueue, getGamification, getAccountSummary,
 //   setReferralCode, restoreAccount,
@@ -26,7 +26,7 @@
 //
 // Response ops handled by the UI:
 //   clubs, club, wallet, topup, intent, handoff, session_start,
-//   session_current, session_stop, session_reconnect, queue,
+//   session_current, session_stop, queue,
 //   queue_join, queue_leave, queue_claim, confirm_words, refresh_me,
 //   account_delete, account_restore, gamification, account_summary,
 //   wallet_history, legal_documents, kit, open_logs
@@ -242,10 +242,6 @@ function getSessionHistory(api) {
 
 function stopSession(api, id) {
     return call1(api, "stopSession", id)
-}
-
-function reconnectSession(api, id) {
-    return call1(api, "reconnectSession", id)
 }
 
 function connectSession(api, id) {
@@ -1070,7 +1066,6 @@ function opTitle(op) {
     case "session_start":
     case "session_current":
     case "session_stop":
-    case "session_reconnect":
     case "session_connect":
         return "Сессия"
     case "queue":

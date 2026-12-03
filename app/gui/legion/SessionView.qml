@@ -534,13 +534,6 @@ LegionView {
                 sessionView.connecting = true
                 sessionView.connectStage = qsTr("Подключаем NetBird…")
             }
-            else if (op === "session_reconnect") {
-                sessionView.connectError = ""
-                // Reconnect issues a fresh server-side cycle; the one-shot
-                // material must be requested again (the old one is consumed or
-                // stale).
-                sessionView.connectNow()
-            }
         }
 
         function onFailed(op, code, message) {
@@ -578,7 +571,7 @@ LegionView {
                 sessionView.joiningQueue = false
                 sessionView.showError(code, message, op)
             }
-            else if (op === "session_reconnect" || op === "session_current") {
+            else if (op === "session_current") {
                 sessionView.showError(code, message, op)
             }
         }
@@ -1126,23 +1119,19 @@ LegionView {
                         LegionButton {
                             id: connectButton
                             kind: "primary"
-                            visible: sessionView.disconnected || sessionView.pending
+                            visible: sessionView.pending
                             enabled: !sessionView.connecting && !sessionView.stopping &&
                                      !sessionView.startRequested
                             focus: visible
-                            text: sessionView.disconnected ? qsTr("Подключиться снова")
-                                                           : qsTr("Подключиться")
+                            text: qsTr("Подключиться")
                             onClicked: sessionView.connectNow()
                         }
 
                         LegionButton {
                             kind: "secondary"
                             visible: sessionView.disconnected
-                            enabled: !sessionView.connecting
-                            text: qsTr("Повторить")
-                            onClicked: {
-                                Api.reconnectSession(sessionView.api, sessionView.session.id)
-                            }
+                            text: qsTr("К клубам")
+                            onClicked: sessionView.goSection("clubs")
                         }
 
                         LegionButton {

@@ -759,8 +759,8 @@ Item {
             text = state === "both_break"
                 ? qsTr("Проверьте интернет. Оплата приостановлена.")
                 : qsTr("Пытаемся переподключиться. Оплата приостановлена.")
-            nextAction = "reconnect"
-            actionText = qsTr("Переподключиться")
+            nextAction = "clubs"
+            actionText = qsTr("К клубам")
         }
         else if (state === "broken_club") {
             title = qsTr("Компьютер не отвечает")
@@ -843,12 +843,6 @@ Item {
             showSection("clubs")
         }
         else if (action === "session") {
-            showSection("sessions")
-        }
-        else if (action === "reconnect") {
-            if (session && session.id !== undefined) {
-                Api.reconnectSession(api, String(session.id))
-            }
             showSection("sessions")
         }
     }
@@ -991,7 +985,7 @@ Item {
             }
             else if (op === "session_current") {
                 if (shell.sessionReadMutationSeq !== shell.sessionMutationSeq) {
-                    // A start/stop/reconnect/claim completed after this read
+                    // A start/stop/claim completed after this read
                     // started. Its payload is authoritative; do not let the
                     // older snapshot overwrite it. The read is now settled,
                     // so clear the in-flight guard without scheduling a
@@ -1021,8 +1015,7 @@ Item {
                     shell.refreshSession(true)
                 }
             }
-            else if (op === "session_start" || op === "session_stop" ||
-                     op === "session_reconnect") {
+            else if (op === "session_start" || op === "session_stop") {
                 shell.sessionMutationSeq += 1
                 shell.sessionDirty = false
                 shell.sessionFetchedAt = Date.now()

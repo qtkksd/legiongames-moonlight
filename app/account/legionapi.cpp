@@ -3210,42 +3210,6 @@ void LegionApi::connectSession(const QString &id)
                    });
 }
 
-void LegionApi::reconnectSession(const QString &id)
-{
-    if (!ensureAccount(QStringLiteral("session_reconnect"))) {
-        return;
-    }
-    if (id.trimmed().isEmpty()) {
-        fail(QStringLiteral("session_reconnect"), QStringLiteral("validation_error"),
-             QStringLiteral("Сеанс не найден."));
-        return;
-    }
-
-    // Reconnect is an explicit transition that the server should see at once.
-    setHealthPhase(QStringLiteral("reconnecting"));
-    const bool wasReporting = m_healthAgent != nullptr &&
-        m_healthAgent->isActive() &&
-        m_healthAgent->leaseId() == id.trimmed();
-
-    m_client->post(QStringLiteral("/sessions/") + id.trimmed() +
-                       QStringLiteral("/reconnect"),
-                   QJsonObject(), true, CryptoUtil::randomUuid(),
-                   [this, id, wasReporting](const ApiResult &result) {
-                       if (!result.ok) {
-                           failFromResult(QStringLiteral("session_reconnect"), result,
-                                          [this, id]() { reconnectSession(id); });
-                           return;
-                       }
-                       ++m_sessionMutationSeq;
-                       emit response(QStringLiteral("session_reconnect"),
-                                     sessionData(result.json));
-                       startHealthAgent(result.json, m_leaseId);
-                       if (wasReporting && m_healthAgent != nullptr) {
-                           m_healthAgent->submitReport();
-                       }
-                   });
-}
-
 void LegionApi::getQueue()
 {
     if (!ensureAccount(QStringLiteral("queue"))) {

@@ -130,7 +130,6 @@ public:
     Q_INVOKABLE void getCurrentSession();
     Q_INVOKABLE void getSessionHistory();
     Q_INVOKABLE void stopSession(const QString &id);
-    Q_INVOKABLE void reconnectSession(const QString &id);
     Q_INVOKABLE void connectSession(const QString &id);
 
     // Stream lifecycle events from StreamSegue. They only update the health
