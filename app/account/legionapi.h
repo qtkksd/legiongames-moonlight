@@ -136,7 +136,6 @@ public:
     // agent's state and ask its worker for an immediate sample; no network
     // call is made on the QML/SDL thread.
     Q_INVOKABLE void reportStreamStarted();
-    Q_INVOKABLE void reportStreamReconnecting();
     Q_INVOKABLE void reportFirstFrame();
     Q_INVOKABLE void reportStreamEnded();
 

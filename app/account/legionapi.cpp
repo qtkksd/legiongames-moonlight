@@ -551,16 +551,6 @@ void LegionApi::reportStreamStarted()
     m_healthAgent->submitReport();
 }
 
-void LegionApi::reportStreamReconnecting()
-{
-    if (m_healthAgent == nullptr) {
-        return;
-    }
-    m_healthAgent->setPhaseStream(QStringLiteral("reconnecting"),
-                                  QStringLiteral("reconnecting"), false);
-    m_healthAgent->submitReport();
-}
-
 void LegionApi::reportFirstFrame()
 {
     if (m_healthAgent == nullptr) {
@@ -595,8 +585,8 @@ QString LegionApi::healthTokenFromJson(const QJsonObject &json)
         return token;
     }
 
-    // Accept the token one level down so /connect, /reconnect and
-    // /sessions/current can evolve their envelope without breaking the app.
+    // Accept the token one level down so /connect and /sessions/current
+    // can evolve their envelope without breaking the app.
     const QJsonObject health = json.value(QStringLiteral("health")).toObject();
     token = health.value(QStringLiteral("health_token")).toString().trimmed();
     if (!token.isEmpty()) {

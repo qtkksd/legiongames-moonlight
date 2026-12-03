@@ -56,15 +56,13 @@ bool isSupportedPhase(const QString &phase)
         phase == QLatin1String("connecting") ||
         phase == QLatin1String("active") ||
         phase == QLatin1String("streaming") ||
-        phase == QLatin1String("reconnecting") ||
         phase == QLatin1String("stopping");
 }
 
 int defaultIntervalMs(const QString &phase)
 {
     if (phase == QLatin1String("preparing") ||
-            phase == QLatin1String("connecting") ||
-            phase == QLatin1String("reconnecting")) {
+            phase == QLatin1String("connecting")) {
         return 10000;
     }
     return 30000;
