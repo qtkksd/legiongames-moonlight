@@ -56,7 +56,7 @@ void QueueEventStream::openConnection()
         return;
     }
 
-    QUrl url = AccountClient::apiOriginUrl(QStringLiteral("/queue/sse/"));
+    QUrl url = AccountClient::apiUrl(QStringLiteral("/queue/events"));
     QNetworkRequest request(url);
     request.setRawHeader("Accept", "text/event-stream");
     request.setRawHeader("Cache-Control", "no-cache");
