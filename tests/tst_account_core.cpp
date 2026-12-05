@@ -8,10 +8,10 @@
 //   - X-Device-Proof payload bytes
 //   - consent payload canonical bytes
 //   - legiongames:// parsing
-//   - Ed25519 manifest canonicalisation and signature verification
+//   - Ed25519 + RSA-PSS manifest canonicalisation and signature verification
 //
-// The full manifest accept path against the pinned production key is a CI
-// item for after WP0 installs the real key (see updatemanifest.cpp).
+// The full manifest accept path against the pinned production keys is a CI
+// item for after WP0 installs the real keys (see updatemanifest.cpp).
 
 #include <QtTest>
 
@@ -22,6 +22,8 @@
 #include <QString>
 
 #include <openssl/evp.h>
+#include <openssl/rsa.h>
+#include <openssl/x509.h>
 
 #include "../app/account/accountclient.h"
 #include "../app/account/consent.h"
@@ -169,6 +171,81 @@ QByteArray ed25519Sign(EVP_PKEY *key, const QByteArray &message)
 #endif
 }
 
+bool generateRsa(QByteArray *publicKeyDer, EVP_PKEY **key)
+{
+#if OPENSSL_VERSION_NUMBER >= 0x10101000L
+    EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new_id(EVP_PKEY_RSA, nullptr);
+    if (ctx == nullptr) {
+        return false;
+    }
+
+    EVP_PKEY *generated = nullptr;
+    const bool ok = EVP_PKEY_keygen_init(ctx) > 0 &&
+                    EVP_PKEY_CTX_set_rsa_keygen_bits(ctx, 3072) > 0 &&
+                    EVP_PKEY_keygen(ctx, &generated) > 0;
+    EVP_PKEY_CTX_free(ctx);
+
+    if (!ok || generated == nullptr) {
+        return false;
+    }
+
+    unsigned char *der = nullptr;
+    const int length = i2d_PUBKEY(generated, &der);
+    if (length <= 0 || der == nullptr) {
+        EVP_PKEY_free(generated);
+        return false;
+    }
+
+    *publicKeyDer = QByteArray(reinterpret_cast<const char *>(der), length);
+    OPENSSL_free(der);
+    *key = generated;
+    return true;
+#else
+    Q_UNUSED(publicKeyDer);
+    Q_UNUSED(key);
+    return false;
+#endif
+}
+
+QByteArray rsaPssSign(EVP_PKEY *key, const QByteArray &message)
+{
+#if OPENSSL_VERSION_NUMBER >= 0x10101000L
+    EVP_MD_CTX *ctx = EVP_MD_CTX_new();
+    if (ctx == nullptr) {
+        return QByteArray();
+    }
+
+    QByteArray signature;
+    EVP_PKEY_CTX *pkeyContext = nullptr;
+    if (EVP_DigestSignInit(ctx, &pkeyContext, EVP_sha256(), nullptr, key) == 1 &&
+        EVP_PKEY_CTX_set_rsa_padding(pkeyContext, RSA_PKCS1_PSS_PADDING) > 0 &&
+        EVP_PKEY_CTX_set_rsa_pss_saltlen(
+            pkeyContext, RSA_PSS_SALTLEN_DIGEST) > 0) {
+        size_t length = 0;
+        if (EVP_DigestSign(ctx, nullptr, &length,
+                           reinterpret_cast<const unsigned char *>(message.constData()),
+                           static_cast<size_t>(message.size())) == 1) {
+            QByteArray buffer(static_cast<int>(length), '\0');
+            if (EVP_DigestSign(ctx,
+                               reinterpret_cast<unsigned char *>(buffer.data()),
+                               &length,
+                               reinterpret_cast<const unsigned char *>(message.constData()),
+                               static_cast<size_t>(message.size())) == 1) {
+                buffer.resize(static_cast<int>(length));
+                signature = buffer;
+            }
+        }
+    }
+
+    EVP_MD_CTX_free(ctx);
+    return signature;
+#else
+    Q_UNUSED(key);
+    Q_UNUSED(message);
+    return QByteArray();
+#endif
+}
+
 QJsonObject sampleManifest()
 {
     QJsonObject windowsAsset;
@@ -183,13 +260,12 @@ QJsonObject sampleManifest()
     assets.insert(QStringLiteral("windows"), windowsAsset);
 
     QJsonObject manifest;
-    manifest.insert(QStringLiteral("schema"), 1);
+    manifest.insert(QStringLiteral("schema"), 2);
     manifest.insert(QStringLiteral("version"), QStringLiteral("1.2.3"));
     manifest.insert(QStringLiteral("build"), 456);
     manifest.insert(QStringLiteral("commit_full"),
                     QStringLiteral("0123456789abcdef0123456789abcdef01234567"));
     manifest.insert(QStringLiteral("min_supported_build"), 400);
-    manifest.insert(QStringLiteral("key_id"), QStringLiteral("prod-2026-01"));
     manifest.insert(QStringLiteral("assets"), assets);
     return manifest;
 }
@@ -435,10 +511,16 @@ private slots:
     void manifest_canonical_bytes_and_ed25519()
     {
         QJsonObject manifest = sampleManifest();
-        manifest.insert(QStringLiteral("signature"), QStringLiteral("ignored"));
+        QJsonObject signatureEntry;
+        signatureEntry.insert(QStringLiteral("alg"), QStringLiteral("ed25519"));
+        signatureEntry.insert(QStringLiteral("key_id"), QStringLiteral("ignored"));
+        signatureEntry.insert(QStringLiteral("signature"), QStringLiteral("ignored"));
+        QJsonArray signatures;
+        signatures.append(signatureEntry);
+        manifest.insert(QStringLiteral("signatures"), signatures);
 
         QJsonObject unsignedManifest = manifest;
-        unsignedManifest.remove(QStringLiteral("signature"));
+        unsignedManifest.remove(QStringLiteral("signatures"));
 
         const QByteArray signedBytes =
             UpdateManifestParser::canonicalSignedBytes(unsignedManifest);
@@ -446,9 +528,9 @@ private slots:
         // Keys are sorted at every level and there is no whitespace.
         QVERIFY(signedBytes.startsWith(QByteArrayLiteral("{\"assets\":{\"windows\":{")));
         QVERIFY(signedBytes.contains(QByteArrayLiteral("\"build\":456")));
-        QVERIFY(signedBytes.contains(QByteArrayLiteral("\"schema\":1")));
+        QVERIFY(signedBytes.contains(QByteArrayLiteral("\"schema\":2")));
         QVERIFY(!signedBytes.contains(' '));
-        QVERIFY(!signedBytes.contains(QByteArrayLiteral("signature")));
+        QVERIFY(!signedBytes.contains(QByteArrayLiteral("signatures")));
 
         QByteArray publicKey;
         EVP_PKEY *key = nullptr;
@@ -474,6 +556,47 @@ private slots:
         EVP_PKEY_free(key);
     }
 
+    void manifest_canonical_bytes_and_rsa_pss()
+    {
+        QJsonObject manifest = sampleManifest();
+        QJsonObject signatureEntry;
+        signatureEntry.insert(QStringLiteral("alg"), QStringLiteral("rsa-pss-sha256"));
+        signatureEntry.insert(QStringLiteral("key_id"), QStringLiteral("ignored"));
+        signatureEntry.insert(QStringLiteral("signature"), QStringLiteral("ignored"));
+        QJsonArray signatures;
+        signatures.append(signatureEntry);
+        manifest.insert(QStringLiteral("signatures"), signatures);
+
+        QJsonObject unsignedManifest = manifest;
+        unsignedManifest.remove(QStringLiteral("signatures"));
+
+        const QByteArray signedBytes =
+            UpdateManifestParser::canonicalSignedBytes(unsignedManifest);
+
+        QByteArray publicKey;
+        EVP_PKEY *key = nullptr;
+        if (!generateRsa(&publicKey, &key)) {
+            QSKIP("RSA-PSS requires OpenSSL 1.1.1 or newer");
+        }
+
+        const QByteArray signature = rsaPssSign(key, signedBytes);
+        QVERIFY(signature.size() >= 256);
+
+        QString errorCode;
+        QVERIFY(UpdateManifestParser::verifyRsaPss(signedBytes, signature, publicKey,
+                                                   &errorCode));
+        QVERIFY(errorCode.isEmpty());
+
+        QByteArray tampered = signedBytes;
+        tampered.replace(QByteArrayLiteral("\"build\":456"),
+                         QByteArrayLiteral("\"build\":457"));
+        QVERIFY(!UpdateManifestParser::verifyRsaPss(tampered, signature, publicKey,
+                                                    &errorCode));
+        QCOMPARE(errorCode, QStringLiteral("update_signature_invalid"));
+
+        EVP_PKEY_free(key);
+    }
+
     void manifest_parse_rules()
     {
         QJsonObject manifest = sampleManifest();
@@ -482,9 +605,9 @@ private slots:
         QString errorCode;
         QVERIFY(UpdateManifestParser::parseVerified(manifest, &parsed, &errorCode));
         QVERIFY(errorCode.isEmpty());
+        QCOMPARE(parsed.schema, QStringLiteral("2"));
         QCOMPARE(parsed.build, 456);
         QCOMPARE(parsed.minSupportedBuild, 400);
-        QCOMPARE(parsed.keyId, QStringLiteral("prod-2026-01"));
         QVERIFY(parsed.assets.contains(QStringLiteral("windows")));
         QVERIFY(parsed.assets.value(QStringLiteral("windows")).isValid());
 
@@ -515,17 +638,54 @@ private slots:
 
         // Unknown schema is refused.
         QJsonObject badSchema = manifest;
-        badSchema.insert(QStringLiteral("schema"), 2);
+        badSchema.insert(QStringLiteral("schema"), 1);
         QVERIFY(!UpdateManifestParser::parseVerified(badSchema, &rejected, &errorCode));
         QCOMPARE(errorCode, QStringLiteral("update_schema_unsupported"));
 
         // A signed "disabled" manifest is accepted without asset metadata.
         QJsonObject disabled;
-        disabled.insert(QStringLiteral("schema"), 1);
-        disabled.insert(QStringLiteral("key_id"), QStringLiteral("prod-2026-01"));
+        disabled.insert(QStringLiteral("schema"), 2);
         disabled.insert(QStringLiteral("disabled"), true);
         QVERIFY(UpdateManifestParser::parseVerified(disabled, &parsed, &errorCode));
         QVERIFY(parsed.disabled);
+    }
+
+    void manifest_requires_both_signatures()
+    {
+        const auto manifestWith = [](bool ed25519, bool rsaPss) {
+            QJsonObject manifest = sampleManifest();
+            QJsonArray signatures;
+            if (ed25519) {
+                QJsonObject entry;
+                entry.insert(QStringLiteral("alg"), QStringLiteral("ed25519"));
+                entry.insert(QStringLiteral("key_id"), QStringLiteral("prod-2026-01"));
+                entry.insert(QStringLiteral("signature"), QStringLiteral("x"));
+                signatures.append(entry);
+            }
+            if (rsaPss) {
+                QJsonObject entry;
+                entry.insert(QStringLiteral("alg"), QStringLiteral("rsa-pss-sha256"));
+                entry.insert(QStringLiteral("key_id"), QStringLiteral("prod-rsa-2026-01"));
+                entry.insert(QStringLiteral("signature"), QStringLiteral("x"));
+                signatures.append(entry);
+            }
+            manifest.insert(QStringLiteral("signatures"), signatures);
+            return QJsonDocument(manifest).toJson(QJsonDocument::Compact);
+        };
+
+        UpdateManifest parsed;
+        QString errorCode;
+        QVERIFY(!UpdateManifestParser::verifyAndParse(
+            manifestWith(true, false), &parsed, &errorCode));
+        QCOMPARE(errorCode, QStringLiteral("update_signatures_missing"));
+
+        QVERIFY(!UpdateManifestParser::verifyAndParse(
+            manifestWith(false, true), &parsed, &errorCode));
+        QCOMPARE(errorCode, QStringLiteral("update_signatures_missing"));
+
+        QVERIFY(!UpdateManifestParser::verifyAndParse(
+            manifestWith(false, false), &parsed, &errorCode));
+        QCOMPARE(errorCode, QStringLiteral("update_signatures_missing"));
     }
 
     void request_policy_only_retries_reads()
@@ -579,23 +739,45 @@ private slots:
     void manifest_placeholder_fails_closed()
     {
         QByteArray key;
-        QVERIFY(!UpdateManifestParser::pinnedKey(QStringLiteral("unknown"), &key));
+        QVERIFY(!UpdateManifestParser::pinnedKey(
+            QStringLiteral("unknown"),
+            UpdateManifestParser::UpdateKeyAlgorithm::Ed25519, &key));
 
         if (UpdateManifestParser::verificationConfigured()) {
-            QSKIP("A real pinned key is installed; the placeholder fail-closed case no longer applies");
+            QSKIP("Real pinned keys are installed; the placeholder fail-closed case no longer applies");
         }
 
-        // The shipped key is a placeholder until WP0 installs the real one.
+        // Both shipped keys are placeholders until WP0 installs the real ones.
         // Whatever the bytes say, the updater must refuse to trust the manifest.
+        QJsonObject manifest = sampleManifest();
+        QJsonArray signatures;
+        const auto addDummySignature = [&signatures](const char *algorithm,
+                                                     const char *keyId) {
+            QJsonObject entry;
+            entry.insert(QStringLiteral("alg"), QString::fromLatin1(algorithm));
+            entry.insert(QStringLiteral("key_id"), QString::fromLatin1(keyId));
+            entry.insert(QStringLiteral("signature"),
+                         QString::fromLatin1(CryptoUtil::base64UrlEncode(
+                             QByteArray(64, '\0'))));
+            signatures.append(entry);
+        };
+        addDummySignature("ed25519", "prod-2026-01");
+        addDummySignature("rsa-pss-sha256", "prod-rsa-2026-01");
+        manifest.insert(QStringLiteral("signatures"), signatures);
         const QByteArray raw =
-            QJsonDocument(sampleManifest()).toJson(QJsonDocument::Compact);
+            QJsonDocument(manifest).toJson(QJsonDocument::Compact);
 
         UpdateManifest parsed;
         QString errorCode;
         QVERIFY(!UpdateManifestParser::verifyAndParse(raw, &parsed, &errorCode));
         QCOMPARE(errorCode, QStringLiteral("update_verification_unavailable"));
 
-        QVERIFY(!UpdateManifestParser::pinnedKey(QStringLiteral("prod-2026-01"), &key));
+        QVERIFY(!UpdateManifestParser::pinnedKey(
+            QStringLiteral("prod-2026-01"),
+            UpdateManifestParser::UpdateKeyAlgorithm::Ed25519, &key));
+        QVERIFY(!UpdateManifestParser::pinnedKey(
+            QStringLiteral("prod-rsa-2026-01"),
+            UpdateManifestParser::UpdateKeyAlgorithm::RsaPssSha256, &key));
     }
 };
 

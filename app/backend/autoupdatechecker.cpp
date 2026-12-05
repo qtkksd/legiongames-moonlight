@@ -32,8 +32,8 @@
 
 // The pkgs manifest is the single source of truth for the update: version,
 // monotonic build number, and per-OS asset URL + size + SHA-256. It is signed
-// with Ed25519; see account/updatemanifest.h for the exact schema and the
-// pinned-key placeholder that must be replaced before release.
+// with Ed25519 and RSA-PSS; see account/updatemanifest.h for the exact schema
+// and the pinned-key placeholders that must be replaced before release.
 #define LG_MANIFEST_URL "https://pkgs.legiongames.ru/moonlight/latest/manifest.json"
 #define LG_FALLBACK_URL "https://pkgs.legiongames.ru/moonlight/latest/"
 
