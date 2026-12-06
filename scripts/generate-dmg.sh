@@ -29,6 +29,10 @@ if [ "$SIGNING_IDENTITY" == "" ]; then
   SIGNING_IDENTITY=$SIGNING_PROVIDER_SHORTNAME
 fi
 
+if [ "$NOTARY_KEYCHAIN_PROFILE" != "" ] && { [ "$SIGNING_IDENTITY" == "" ] || [ "$INSTALLER_SIGNING_IDENTITY" == "" ]; }; then
+  fail "NOTARY_KEYCHAIN_PROFILE requires SIGNING_IDENTITY and INSTALLER_SIGNING_IDENTITY"
+fi
+
 [ "$SIGNING_IDENTITY" == "" ] || git diff-index --quiet HEAD -- || fail "Signed release builds must not have unstaged changes!"
 
 echo Cleaning output directories
@@ -80,12 +84,28 @@ else
   esac
 fi
 
+echo Creating PKG
+# The component package can be signed separately with a "Developer ID Installer"
+# certificate. INSTALLER_SIGNING_IDENTITY is optional, so unsigned builds keep working.
+if [ "$INSTALLER_SIGNING_IDENTITY" != "" ]; then
+  pkgbuild --component "$BUILD_FOLDER/app/Moonlight.app" --install-location /Applications --identifier com.moonlight_stream.Moonlight --version "$VERSION" --sign "$INSTALLER_SIGNING_IDENTITY" $INSTALLER_FOLDER/Moonlight-$VERSION.pkg || fail "pkgbuild failed!"
+else
+  echo "Warning: INSTALLER_SIGNING_IDENTITY is not set - creating an unsigned PKG" 1>&2
+  pkgbuild --component "$BUILD_FOLDER/app/Moonlight.app" --install-location /Applications --identifier com.moonlight_stream.Moonlight --version "$VERSION" $INSTALLER_FOLDER/Moonlight-$VERSION.pkg || fail "pkgbuild failed!"
+fi
+
 if [ "$NOTARY_KEYCHAIN_PROFILE" != "" ]; then
   echo Uploading to App Notary service
   xcrun notarytool submit --keychain-profile "$NOTARY_KEYCHAIN_PROFILE" --wait $INSTALLER_FOLDER/Moonlight.dmg || fail "Notary submission failed"
 
   echo Stapling notary ticket to DMG
   xcrun stapler staple -v $INSTALLER_FOLDER/Moonlight.dmg || fail "Notary ticket stapling failed!"
+
+  echo Uploading PKG to App Notary service
+  xcrun notarytool submit --keychain-profile "$NOTARY_KEYCHAIN_PROFILE" --wait $INSTALLER_FOLDER/Moonlight-$VERSION.pkg || fail "Notary submission failed"
+
+  echo Stapling notary ticket to PKG
+  xcrun stapler staple -v $INSTALLER_FOLDER/Moonlight-$VERSION.pkg || fail "Notary ticket stapling failed!"
 fi
 
 mv $INSTALLER_FOLDER/Moonlight.dmg $INSTALLER_FOLDER/Moonlight-$VERSION.dmg
