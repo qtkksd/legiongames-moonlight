@@ -25,18 +25,30 @@ LegionView {
         }
         var requested = Theme.parseDate(requestedAt)
         if (requested !== null) {
+            // Documented safe fallback: the server contract uses a 24-hour
+            // grace window, so an absent purge_after is derived from the
+            // server-provided requested_at. Never use a local request timer.
             return requested.getTime() + 24 * 60 * 60 * 1000
         }
         return 0
     }
+    // A restore is only possible while the server (or the documented 24-hour
+    // derivation) gives a usable deadline. Without one the button stays
+    // disabled: the server remains authoritative and returns 410 once the
+    // window closes.
+    readonly property bool deadlineKnown: purgeMs > 0
     readonly property int remainingSeconds: purgeMs > 0
         ? Math.max(0, Math.floor((purgeMs - nowMs) / 1000))
         : 0
+    readonly property bool expired: deadlineKnown && remainingSeconds <= 0
     readonly property string purgeText: Theme.parseDate(purgeTimestamp) !== null
         ? Theme.dateTimeText(purgeTimestamp)
-        : qsTr("через 24 часа после запроса")
+        : (Theme.parseDate(requestedAt) !== null
+           ? qsTr("через 24 часа после запроса")
+           : qsTr("срок не получен"))
     readonly property bool restoreAvailable: Api.hasRestoreAccount(api)
-    readonly property bool canRestore: restoreAvailable && !submitting && !serverBusy &&
+    readonly property bool canRestore: restoreAvailable && deadlineKnown &&
+        !expired && !submitting && !serverBusy &&
         handleField.text.trim().length > 0 &&
         deleteWords.text.trim().split(/\s+/).length === 8
 
@@ -49,7 +61,9 @@ LegionView {
     }
 
     function focusFirst() {
-        deleteWords.forceActiveFocus()
+        if (deadlineKnown && !expired) {
+            deleteWords.forceActiveFocus()
+        }
     }
 
     function restore() {
@@ -95,7 +109,7 @@ LegionView {
     Timer {
         interval: 1000
         repeat: true
-        running: deletion.purgeMs > 0
+        running: deletion.deadlineKnown && !deletion.expired
         onTriggered: deletion.nowMs = Date.now()
     }
 
@@ -191,6 +205,28 @@ LegionView {
 
             Label {
                 Layout.fillWidth: true
+                visible: deletion.expired
+                text: qsTr("Срок отмены удаления истёк. Восстановление недоступно; " +
+                           "аккаунт и данные будут удалены.")
+                color: Theme.error
+                font.pointSize: Theme.fontSubtitle
+                font.bold: true
+                wrapMode: Text.Wrap
+            }
+
+            Label {
+                Layout.fillWidth: true
+                visible: !deletion.deadlineKnown && !deletion.expired
+                text: qsTr("Не удалось получить срок удаления с сервера. " +
+                           "Восстановление недоступно, пока сервер не вернёт данные.")
+                color: Theme.warning
+                font.pointSize: Theme.fontSubtitle
+                wrapMode: Text.Wrap
+            }
+
+            Label {
+                Layout.fillWidth: true
+                visible: deletion.deadlineKnown && !deletion.expired
                 text: qsTr("Чтобы отменить удаление, введите имя аккаунта и восемь слов " +
                            "восстановления. Устройство будет привязано заново.")
                 color: Theme.textMuted
@@ -201,6 +237,7 @@ LegionView {
             TextField {
                 id: handleField
                 Layout.fillWidth: true
+                enabled: deletion.deadlineKnown && !deletion.expired
                 placeholderText: qsTr("Имя аккаунта")
                 font.pointSize: Theme.fontSubtitle
             }
@@ -208,6 +245,7 @@ LegionView {
             TextField {
                 id: deleteWords
                 Layout.fillWidth: true
+                enabled: deletion.deadlineKnown && !deletion.expired
                 placeholderText: qsTr("Восемь слов через пробел")
                 font.pointSize: Theme.fontSubtitle
                 Keys.onReturnPressed: deletion.restore()
@@ -226,7 +264,8 @@ LegionView {
 
             Label {
                 Layout.fillWidth: true
-                visible: !deletion.restoreAvailable
+                visible: !deletion.restoreAvailable && deletion.deadlineKnown &&
+                         !deletion.expired
                 text: qsTr("Восстановление недоступно в этой версии приложения. " +
                            "Напишите в поддержку до истечения срока.")
                 color: Theme.warning
@@ -256,7 +295,11 @@ LegionView {
                 LegionButton {
                     kind: "primary"
                     enabled: deletion.canRestore
-                    text: qsTr("Отменить удаление")
+                    text: deletion.expired
+                          ? qsTr("Срок истёк")
+                          : (!deletion.deadlineKnown
+                             ? qsTr("Восстановление недоступно")
+                             : qsTr("Отменить удаление"))
                     onClicked: deletion.restore()
                 }
             }

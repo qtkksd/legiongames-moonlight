@@ -3,6 +3,7 @@
 #include "accountclient.h"
 #include "queueeventstream.h"
 #include "cryptoutil.h"
+#include "deletionstate.h"
 #include "devicekey.h"
 #include "path.h"
 #include "recoverykit.h"
@@ -33,6 +34,9 @@ namespace {
 const char kAccountVaultKey[] = "account";
 const char kWordsVaultKey[] = "recovery.words";
 const char kConsentVaultKey[] = "consent";
+// Per-install last-seen legal document versions. Not a consent record and not
+// a deletion state: it only prevents the informational page from repeating.
+const char kLegalSeenVaultKey[] = "legal.seen";
 const char kPendingIntentVaultKey[] = "payment.pending";
 // Encrypted one-shot /sessions/{id}/connect payload. The setup key and lease
 // token are secrets, so they never go to QSettings or a plain file.
@@ -211,8 +215,20 @@ void LegionApi::initialize()
             // account gate.
             return;
         }
-        if (code == QLatin1String("device_revoked") ||
-            code == QLatin1String("device_stale")) {
+        if (code == QLatin1String("account_deletion_pending")) {
+            // The token family hit the deletion gate. Login/complete is the
+            // only proof-protected call that returns the grace window, so use
+            // the stored device key to re-run it when possible.
+            if (m_deviceKey != nullptr) {
+                m_deletionDiscovery = true;
+                performLogin(true);
+            }
+            else {
+                enterDeletionPending();
+            }
+        }
+        else if (code == QLatin1String("device_revoked") ||
+                 code == QLatin1String("device_stale")) {
             // A revoked device can no longer own a lease or hold material.
             setLeaseId(QString());
             clearStoredConnectMaterial();
@@ -797,12 +813,28 @@ void LegionApi::failFromResult(const QString &op, const ApiResult &result,
                                                   : QStringLiteral("revoked"));
     }
     else if (result.errorCode == QLatin1String("account_deletion_pending")) {
-        setState(QStringLiteral("deletion_pending"));
+        // Carry the server grace window into memory and use the dedicated
+        // restore gate; never let this fall through to `revoked`. If this
+        // response did not include details, login/complete is the documented
+        // source of the timestamps.
+        applyDeletionState(result);
+        if (m_deletionRequestedAt.isEmpty() && m_deviceKey != nullptr) {
+            m_deletionDiscovery = true;
+            performLogin(true);
+            return;
+        }
+        enterDeletionPending();
     }
     else if (result.errorCode == QLatin1String("consent_version_mismatch") ||
              result.errorCode == QLatin1String("consent_required")) {
-        setState(QStringLiteral("consent"));
-        emit consentRequired();
+        if (m_state == QLatin1String("legal_update")) {
+            // The full-screen documents page stays open and shows the error;
+            // its retry re-fetches the current versions before signing.
+        }
+        else {
+            setState(QStringLiteral("consent"));
+            emit consentRequired();
+        }
     }
     else if (result.networkError) {
         setState(QStringLiteral("offline"));
@@ -874,8 +906,9 @@ void LegionApi::loadAccountRecord()
     }
     setHandle(record.value(QStringLiteral("handle")).toString());
     setOnboardingStep(record.value(QStringLiteral("onboarding_step")).toString());
-    setDeletionState(record.value(QStringLiteral("deletion_requested_at")).toString(),
-                     record.value(QStringLiteral("purge_after")).toString());
+    // Deletion timestamps are intentionally not restored here. A cold start
+    // re-reads them from the server so a stale/forged vault record cannot hide
+    // or invent the deletion gate.
 }
 
 void LegionApi::persistAccount()
@@ -888,12 +921,6 @@ void LegionApi::persistAccount()
     record.insert(QStringLiteral("v"), 1);
     record.insert(QStringLiteral("handle"), m_handle);
     record.insert(QStringLiteral("onboarding_step"), m_onboardingStep);
-    record.insert(QStringLiteral("deletion_requested_at"),
-                  m_deletionRequestedAt.isEmpty() ? QJsonValue(QJsonValue::Null)
-                                                  : QJsonValue(m_deletionRequestedAt));
-    record.insert(QStringLiteral("purge_after"),
-                  m_purgeAfter.isEmpty() ? QJsonValue(QJsonValue::Null)
-                                         : QJsonValue(m_purgeAfter));
     record.insert(QStringLiteral("saved_at"), QDateTime::currentDateTimeUtc().toString(Qt::ISODate));
 
     if (!m_vault->save(QString::fromLatin1(kAccountVaultKey),
@@ -939,12 +966,42 @@ void LegionApi::setOnboardingStep(const QString &step)
 
 void LegionApi::setDeletionState(const QString &requestedAt, const QString &purgeAfter)
 {
-    if (m_deletionRequestedAt == requestedAt && m_purgeAfter == purgeAfter) {
+    const QString normalizedPurge =
+        DeletionState::normalizedPurgeAfter(requestedAt, purgeAfter);
+    if (m_deletionRequestedAt == requestedAt && m_purgeAfter == normalizedPurge) {
         return;
     }
     m_deletionRequestedAt = requestedAt;
-    m_purgeAfter = purgeAfter;
+    m_purgeAfter = normalizedPurge;
     emit deletionStateChanged();
+}
+
+void LegionApi::applyDeletionState(const QJsonObject &source)
+{
+    const DeletionWindow window = DeletionState::fromJson(source);
+    if (!window.isEmpty()) {
+        setDeletionState(window.requestedAt, window.purgeAfter);
+    }
+}
+
+void LegionApi::applyDeletionState(const ApiResult &result)
+{
+    applyDeletionState(result.errorDetails);
+    applyDeletionState(result.json);
+}
+
+void LegionApi::enterDeletionPending()
+{
+    // The pending account cannot use its tokens, own a lease or hold connect
+    // material. Restore is an unauthenticated signed ceremony and issues fresh
+    // tokens on success.
+    if (m_client != nullptr) {
+        m_client->clearTokens();
+    }
+    setLeaseId(QString());
+    clearStoredConnectMaterial();
+    setBusy(false);
+    setState(QStringLiteral("deletion_pending"));
 }
 
 void LegionApi::applyDevice(const QJsonObject &device)
@@ -979,21 +1036,91 @@ void LegionApi::emitLegalDocuments()
         QVariantMap entry;
         entry.insert(QStringLiteral("document_id"), document.documentId);
         entry.insert(QStringLiteral("version"), document.version);
+        entry.insert(QStringLiteral("previous_version"), document.previousVersion);
         entry.insert(QStringLiteral("sha256"), document.sha256);
         entry.insert(QStringLiteral("url"), document.url);
         entry.insert(QStringLiteral("locale"), document.locale);
+        entry.insert(QStringLiteral("title"), document.title);
+        entry.insert(QStringLiteral("effective_at"), document.effectiveAt);
+
+        QVariantMap changes;
+        changes.insert(QStringLiteral("changed"),
+                       QVariant::fromValue(document.changes.changed));
+        changes.insert(QStringLiteral("added"),
+                       QVariant::fromValue(document.changes.added));
+        changes.insert(QStringLiteral("removed"),
+                       QVariant::fromValue(document.changes.removed));
+        entry.insert(QStringLiteral("changes"), changes);
+        entry.insert(QStringLiteral("has_changes"), !document.changes.isEmpty());
         list.append(entry);
     }
 
-    if (list != m_legalDocuments) {
-        m_legalDocuments = list;
+    QVariantList revisions;
+    for (const LegalRevisionInfo &revision : m_revisionInfos) {
+        QVariantMap entry;
+        entry.insert(QStringLiteral("document_id"), revision.documentId);
+        entry.insert(QStringLiteral("version"), revision.version);
+        entry.insert(QStringLiteral("previous_version"), revision.previousVersion);
+        entry.insert(QStringLiteral("url"), revision.url);
+        entry.insert(QStringLiteral("locale"), revision.locale);
+        entry.insert(QStringLiteral("effective_at"), revision.effectiveAt);
+
+        QVariantMap changes;
+        changes.insert(QStringLiteral("changed"),
+                       QVariant::fromValue(revision.changes.changed));
+        changes.insert(QStringLiteral("added"),
+                       QVariant::fromValue(revision.changes.added));
+        changes.insert(QStringLiteral("removed"),
+                       QVariant::fromValue(revision.changes.removed));
+        entry.insert(QStringLiteral("changes"), changes);
+        revisions.append(entry);
     }
+    m_legalRevisions = revisions;
+
+    m_legalDocuments = list;
+    // Always notify: age_notice and revision history share the same property
+    // group and may change without a current-document list change.
     emit legalDocumentsChanged();
 
     QVariantMap data;
     data.insert(QStringLiteral("documents"), m_legalDocuments);
+    data.insert(QStringLiteral("revisions"), m_legalRevisions);
     data.insert(QStringLiteral("age_notice"), m_ageNotice);
     emit response(QStringLiteral("legal_documents"), data);
+}
+
+void LegionApi::storeLegalVersionsSeen()
+{
+    if (m_vault == nullptr || !m_vault->isAvailable()) {
+        return;
+    }
+
+    const QJsonObject versions = Consent::versionMap(m_documents);
+    if (versions.isEmpty()) {
+        return;
+    }
+
+    QJsonObject record;
+    record.insert(QStringLiteral("v"), 1);
+    record.insert(QStringLiteral("documents"), versions);
+    record.insert(QStringLiteral("saved_at"),
+                  QDateTime::currentDateTimeUtc().toString(Qt::ISODate));
+    if (!m_vault->save(QString::fromLatin1(kLegalSeenVaultKey),
+                       QJsonDocument(record).toJson(QJsonDocument::Compact))) {
+        qWarning() << "Account: cannot persist the known legal versions"
+                   << m_vault->lastErrorCode();
+    }
+}
+
+QJsonObject LegionApi::knownLegalVersions() const
+{
+    bool ok = false;
+    const QJsonObject record =
+        loadVaultObject(QString::fromLatin1(kLegalSeenVaultKey), &ok);
+    if (!ok) {
+        return QJsonObject();
+    }
+    return record.value(QStringLiteral("documents")).toObject();
 }
 
 void LegionApi::storePendingIntent(const QString &publicId)
@@ -1159,47 +1286,57 @@ void LegionApi::applyMe(const QJsonObject &json)
     }
     applyDevice(json.value(QStringLiteral("device")).toObject());
 
-    const QString deletion = json.value(QStringLiteral("deletion_requested_at")).toString();
-    const QString purgeAfter = json.value(QStringLiteral("purge_after")).toString();
-    setDeletionState(deletion, purgeAfter);
+    // /me and the shared error envelope both carry the same names. A successful
+    // /me is authoritative: an empty value clears a stale in-memory window.
+    const QJsonObject accountDeletion = account;
+    const QString deletion = json.value(QStringLiteral("deletion_requested_at"))
+                                 .toString(accountDeletion.value(
+                                     QStringLiteral("deletion_requested_at")).toString());
+    if (deletion.isEmpty()) {
+        setDeletionState(QString(), QString());
+    }
+    else {
+        applyDeletionState(json);
+    }
     persistAccount();
     emit response(QStringLiteral("me"), json.toVariantMap());
 
-    if (!deletion.isEmpty()) {
-        setState(QStringLiteral("deletion_pending"));
+    if (!m_deletionRequestedAt.isEmpty()) {
+        enterDeletionPending();
         return;
     }
 
     const bool consentCurrent = json.value(QStringLiteral("consent_current")).toBool(true);
-    if (!consentCurrent) {
-        setState(QStringLiteral("consent"));
-        emit consentRequired();
-        return;
-    }
 
-    if (m_onboardingStep == QLatin1String("words")) {
-        const QStringList words = storedWords();
-        if (!words.isEmpty()) {
-            storeWords(words);
-            emit wordsReady(m_handle, words);
+    // Fetch the public documents with the known-version map first. It decides
+    // between the full-screen update page and the normal app, including the
+    // Policy-only case that `consent_current` cannot see.
+    checkLegalVersionGate(consentCurrent, [this]() {
+        if (m_onboardingStep == QLatin1String("words")) {
+            const QStringList words = storedWords();
+            if (!words.isEmpty()) {
+                storeWords(words);
+                emit wordsReady(m_handle, words);
+            }
+            setState(QStringLiteral("onboarding"));
+            return;
         }
-        setState(QStringLiteral("onboarding"));
-        return;
-    }
 
-    setState(QStringLiteral("signed_in"));
+        setState(QStringLiteral("signed_in"));
 
-    if (!m_pendingPaymentId.isEmpty() && m_client != nullptr) {
-        const QString pending = m_pendingPaymentId;
-        m_pendingPaymentId.clear();
-        notifyPaymentReturn(pending);
-    }
+        if (!m_pendingPaymentId.isEmpty() && m_client != nullptr) {
+            const QString pending = m_pendingPaymentId;
+            m_pendingPaymentId.clear();
+            notifyPaymentReturn(pending);
+        }
+    });
 }
 
 void LegionApi::applyAuthResponse(const QString &op, const ApiResult &result,
                                   DeviceKey *adoptedKey)
 {
     clearError();
+    m_deletionDiscovery = false;
     const QJsonObject json = result.json;
 
     // A successful register/login consumes any onboarding referral code. It is
@@ -1248,6 +1385,13 @@ void LegionApi::applyAuthResponse(const QString &op, const ApiResult &result,
     persistAccount();
     applyDevice(json.value(QStringLiteral("device")).toObject());
 
+    if (op == QLatin1String("register") || op == QLatin1String("recover")) {
+        // Registration and recovery submit the current consent pair, so this
+        // install has seen these versions. A later Policy revision still
+        // compares against this baseline.
+        storeLegalVersionsSeen();
+    }
+
     QVariantMap opData;
     opData.insert(QStringLiteral("handle"), m_handle);
     opData.insert(QStringLiteral("onboarding_step"), m_onboardingStep);
@@ -1285,7 +1429,16 @@ void LegionApi::applyAuthResponse(const QString &op, const ApiResult &result,
 
 void LegionApi::handleAuthFailure(const QString &op, const ApiResult &result, bool silent)
 {
+    const bool deletionDiscovery = m_deletionDiscovery;
+    m_deletionDiscovery = false;
+
     if (result.networkError) {
+        if (deletionDiscovery) {
+            // We still know the account is pending from the previous call;
+            // the countdown may be absent until the server is reachable.
+            enterDeletionPending();
+            return;
+        }
         setState(QStringLiteral("offline"));
         if (silent) {
             silentFailure(result.errorCode, result.message);
@@ -1296,8 +1449,27 @@ void LegionApi::handleAuthFailure(const QString &op, const ApiResult &result, bo
         return;
     }
 
+    if (result.errorCode == QLatin1String("account_deletion_pending")) {
+        // Cold start / login: login/complete is the first proof-protected call
+        // that can discover a server-side pending deletion. Take the grace
+        // window from the error details, enter the dedicated gate and do not
+        // report this as a generic revoked/terminal failure.
+        clearError();
+        applyDeletionState(result);
+        enterDeletionPending();
+        return;
+    }
+
     if (result.errorCode == QLatin1String("device_revoked") ||
         result.errorCode == QLatin1String("device_stale")) {
+        applyDeletionState(result);
+        if (deletionDiscovery) {
+            // The pending account's devices are revoked, so login/begin may
+            // reject with device_revoked before login/complete can return the
+            // grace window. Keep the deletion gate instead of `revoked`.
+            enterDeletionPending();
+            return;
+        }
         if (m_client != nullptr) {
             m_client->clearTokens();
         }
@@ -1327,6 +1499,14 @@ void LegionApi::handleAuthFailure(const QString &op, const ApiResult &result, bo
         if (!silent) {
             fail(op, result.errorCode, result.message);
         }
+        return;
+    }
+
+    if (deletionDiscovery) {
+        // The previous call already told us the account is deletion-pending.
+        // A failed metadata fetch must not downgrade that to a revoked or
+        // expired gate.
+        enterDeletionPending();
         return;
     }
 
@@ -1396,7 +1576,15 @@ void LegionApi::signInAfterAuth()
 
                       if (result.errorCode == QLatin1String("account_deletion_pending")) {
                           setBusy(false);
-                          setState(QStringLiteral("deletion_pending"));
+                          applyDeletionState(result);
+                          if (m_deletionRequestedAt.isEmpty() && m_deviceKey != nullptr) {
+                              // The documented deletion details come from
+                              // login/complete after signature proof.
+                              m_deletionDiscovery = true;
+                              performLogin(true);
+                              return;
+                          }
+                          enterDeletionPending();
                           return;
                       }
                       if ((result.errorCode == QLatin1String("device_revoked") ||
@@ -1491,7 +1679,9 @@ void LegionApi::setConsent(bool agreement, bool pdnConsent)
 
     // Re-consent for an existing account whose documents changed. During
     // registration there is no token yet, so this does not fire.
-    if (m_client != nullptr && m_client->hasAccessToken() && !m_handle.isEmpty()) {
+    if (m_client != nullptr &&
+            (m_client->hasAccessToken() || m_client->hasRefreshToken()) &&
+            !m_handle.isEmpty()) {
         submitConsent();
     }
 }
@@ -1562,6 +1752,7 @@ void LegionApi::submitConsent()
                                return;
                            }
                            storeConsentRecord(payload);
+                           storeLegalVersionsSeen();
                            setBusy(false);
                            refreshMe();
                        });
@@ -2411,6 +2602,10 @@ void LegionApi::restoreAccount(const QString &handle, const QStringList &words)
                 return;
             }
 
+            // restore/begin is allowed for the pending account and returns the
+            // same grace window. Refresh the countdown from it.
+            applyDeletionState(begin.json);
+
             const QByteArray signature =
                 signCeremony(ceremonyId, challenge, QStringLiteral("restore"));
             if (signature.size() != 64) {
@@ -2564,17 +2759,25 @@ void LegionApi::refreshMe()
                       if (!result.ok) {
                           if (result.errorCode == QLatin1String("account_deletion_pending")) {
                               setBusy(false);
-                              setState(QStringLiteral("deletion_pending"));
+                              applyDeletionState(result);
+                              if (m_deletionRequestedAt.isEmpty() &&
+                                      m_deviceKey != nullptr) {
+                                  m_deletionDiscovery = true;
+                                  performLogin(true);
+                                  return;
+                              }
+                              enterDeletionPending();
                               return;
                           }
                           if (result.errorCode == QLatin1String("device_revoked") ||
                               result.errorCode == QLatin1String("device_stale")) {
-                              m_client->clearTokens();
-                              setBusy(false);
+                              applyDeletionState(result);
                               if (!m_deletionRequestedAt.isEmpty()) {
-                                  setState(QStringLiteral("deletion_pending"));
+                                  enterDeletionPending();
                               }
                               else {
+                                  m_client->clearTokens();
+                                  setBusy(false);
                                   setState(QStringLiteral("revoked"));
                               }
                               return;
@@ -2591,13 +2794,127 @@ void LegionApi::refreshMe()
 
 void LegionApi::fetchLegalDocuments(std::function<void(bool)> done)
 {
-    // The app links to the documents on the website and does not download
-    // them. The consent payload carries the document IDs and production URLs;
-    // the server records the current version/hash when it accepts the consent.
-    m_documents = Consent::staticDocuments();
-    if (done) {
-        done(true);
+    if (m_client == nullptr) {
+        if (done) {
+            done(false);
+        }
+        return;
     }
+
+    // Public and cacheable. The returned versions/hashes are the only source
+    // for the consent payload and for the informational "what changed" page;
+    // the bundled PDF links are a fallback for an unreachable/legacy server.
+    //
+    // `known_versions` is the per-install last-known map. Django compares it
+    // with its revision history and returns every missed revision. Without a
+    // baseline the parameter is omitted, so a fresh account is never forced
+    // onto the update page by old history.
+    const QJsonObject known = knownLegalVersions();
+    const bool hasKnown = !known.isEmpty();
+    QString path = QStringLiteral("/legal/documents");
+    if (hasKnown) {
+        const QByteArray encoded =
+            QUrl::toPercentEncoding(QJsonDocument(known).toJson(QJsonDocument::Compact));
+        path += QStringLiteral("?known_versions=") + QString::fromLatin1(encoded);
+    }
+
+    m_client->get(path, false, CryptoUtil::randomUuid(),
+                  [this, hasKnown, done](const ApiResult &result) {
+                      if (!result.ok) {
+                          m_documents = Consent::staticDocuments();
+                          m_revisionInfos.clear();
+                          if (done) {
+                              done(false);
+                          }
+                          return;
+                      }
+
+                      QList<LegalDocumentInfo> documents;
+                      QString errorCode;
+                      if (!Consent::documentsFromJson(result.json, &documents, &errorCode)) {
+                          qWarning() << "Account: legal documents rejected:" << errorCode;
+                          m_documents = Consent::staticDocuments();
+                          m_revisionInfos.clear();
+                          if (done) {
+                              done(false);
+                          }
+                          return;
+                      }
+
+                      m_documents = documents;
+                      m_revisionInfos = hasKnown
+                          ? Consent::revisionsFromJson(result.json)
+                          : QList<LegalRevisionInfo>();
+                      m_ageNotice =
+                          result.json.value(QStringLiteral("age_notice")).toString();
+                      if (done) {
+                          done(true);
+                      }
+                  });
+}
+
+void LegionApi::checkLegalVersionGate(bool consentCurrent, std::function<void()> done)
+{
+    if (m_handle.isEmpty() || m_client == nullptr) {
+        if (done) {
+            done();
+        }
+        return;
+    }
+
+    fetchLegalDocuments([this, consentCurrent, done](bool ok) {
+        if (!ok && Consent::versionMap(m_documents).isEmpty()) {
+            if (!consentCurrent) {
+                // Offline/legacy fallback cannot erase the server's stale
+                // consent signal: show the page with the bundled links.
+                emitLegalDocuments();
+                setState(QStringLiteral("legal_update"));
+                return;
+            }
+            // No authoritative documents: never block the app. A server-side
+            // 409 still opens the mid-session overlay.
+            if (done) {
+                done();
+            }
+            return;
+        }
+
+        emitLegalDocuments();
+
+        if (!m_revisionInfos.isEmpty()) {
+            // Server compared the known map with its history and returned the
+            // missed revisions. Show them exactly as sent.
+            setState(QStringLiteral("legal_update"));
+            return;
+        }
+
+        if (!consentCurrent) {
+            // The two required documents are stale. The page uses the current
+            // documents (and their server point changes) as the fallback.
+            setState(QStringLiteral("legal_update"));
+            return;
+        }
+
+        const QJsonObject known = knownLegalVersions();
+        if (!known.isEmpty() && !Consent::versionMapMatches(known, m_documents)) {
+            // Compatibility fallback for a server without revision history:
+            // the known map is behind the current versions, so show the
+            // server-provided current change arrays once.
+            setState(QStringLiteral("legal_update"));
+            return;
+        }
+
+        // Unknown baseline (fresh install/new account) or up to date: enter
+        // the app. `/me consent_current` remains the gate for the two required
+        // documents until a baseline exists. Seed a missing baseline silently
+        // so the next Policy revision can be detected.
+        if (known.isEmpty()) {
+            storeLegalVersionsSeen();
+        }
+        if (done) {
+            done();
+        }
+    });
 }
 
 QByteArray LegionApi::signCeremony(const QString &ceremonyId, const QString &challenge,
@@ -2626,8 +2943,9 @@ QString LegionApi::deviceLabel(const QString &requested) const
 
 QList<LegalDocumentInfo> LegionApi::consentDocuments() const
 {
-    // Static URLs are the source of truth; a failed/old /legal/documents call
-    // must never leave registration without the two gating documents.
+    // Server documents are authoritative. Static production links are only a
+    // fallback when the public call failed; registration must never lose the
+    // two gating documents.
     return m_documents.isEmpty() ? Consent::staticDocuments() : m_documents;
 }
 

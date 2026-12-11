@@ -82,16 +82,9 @@ LegionView {
             if (!agreementChecked || !pdnChecked) {
                 return
             }
+            // setConsent auto-submits for an existing account. Do not call
+            // submitConsent again: that would post the same consent twice.
             Api.setConsent(api, true, true)
-            // submitConsent is the dedicated invokable; retryFailedStep keeps
-            // older builds working.
-            if (!Api.submitConsent(api)) {
-                Api.retryFailedStep(api)
-            }
-            Api.refreshMe(api)
-            if (shell) {
-                shell.reconsentVisible = false
-            }
             return
         }
         if (!canRegister) {
@@ -356,21 +349,33 @@ LegionView {
                             Layout.alignment: Qt.AlignTop
                             checked: onboarding.pdnChecked
                             onToggled: onboarding.pdnChecked = checked
-                            Accessible.name: qsTr("Я принимаю политику обработки ПДн и даю согласие на обработку")
+                            Accessible.name: qsTr("Я даю согласие на обработку персональных данных")
                         }
 
                         Text {
                             Layout.fillWidth: true
                             textFormat: Text.RichText
-                            text: qsTr("Я принимаю <a href=\"%1\">политику обработки ПДн</a> " +
-                                       "и даю <a href=\"%2\">согласие на обработку</a>.")
-                                      .arg(onboarding.policyDocUrl)
+                            text: qsTr("Я даю <a href=\"%1\">согласие на обработку " +
+                                       "персональных данных</a>.")
                                       .arg(onboarding.consentDocUrl)
                             color: Theme.text
                             font.pointSize: Theme.fontSubtitle
                             wrapMode: Text.Wrap
                             onLinkActivated: onboarding.openUrl(link)
                         }
+                    }
+
+                    // The Policy is information, not a third consent document.
+                    Text {
+                        Layout.fillWidth: true
+                        textFormat: Text.RichText
+                        text: qsTr("<a href=\"%1\">Политика обработки персональных данных</a> — " +
+                                   "информационный документ, отдельного согласия не требует.")
+                                      .arg(onboarding.policyDocUrl)
+                        color: Theme.textMuted
+                        font.pointSize: Theme.fontBody
+                        wrapMode: Text.Wrap
+                        onLinkActivated: onboarding.openUrl(link)
                     }
 
                     Label {

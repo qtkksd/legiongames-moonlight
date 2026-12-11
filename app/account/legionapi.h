@@ -41,6 +41,8 @@ class LegionApi : public QObject
     Q_PROPERTY(QVariantMap device READ device NOTIFY deviceChanged)
     Q_PROPERTY(QString suggestedDeviceLabel READ suggestedDeviceLabel CONSTANT)
     Q_PROPERTY(QVariantList legalDocuments READ legalDocuments NOTIFY legalDocumentsChanged)
+    // Missed revisions returned by the server for the known-version map.
+    Q_PROPERTY(QVariantList legalRevisions READ legalRevisions NOTIFY legalDocumentsChanged)
     Q_PROPERTY(QString ageNotice READ ageNotice NOTIFY legalDocumentsChanged)
     Q_PROPERTY(QString installPath READ installPath CONSTANT)
     Q_PROPERTY(QString recoveryKitPath READ recoveryKitPath NOTIFY recoveryKitPathChanged)
@@ -53,9 +55,9 @@ class LegionApi : public QObject
     // Optional referral code from onboarding or a legiongames://ref/<code>
     // deep link. It is sent only with the registration consent payload.
     Q_PROPERTY(QString referralCode READ referralCode NOTIFY referralCodeChanged)
-    // Server timestamps of the account deletion grace period. They survive a
-    // restart through the account vault record so the deletion gate can render
-    // even when the revoked device can no longer call /me.
+    // Server timestamps of the account deletion grace period. They are held in
+    // memory only and re-read from the server whenever a cold start discovers
+    // the pending deletion; they are never a local startup source of truth.
     Q_PROPERTY(QString deletionRequestedAt READ deletionRequestedAt NOTIFY deletionStateChanged)
     Q_PROPERTY(QString purgeAfter READ purgeAfter NOTIFY deletionStateChanged)
     // Latest optional read models. The generic response(op, data) signal is
@@ -78,6 +80,7 @@ public:
     QVariantMap device() const { return m_device; }
     QString suggestedDeviceLabel() const { return deviceLabel(QString()); }
     QVariantList legalDocuments() const { return m_legalDocuments; }
+    QVariantList legalRevisions() const { return m_legalRevisions; }
     QString ageNotice() const { return m_ageNotice; }
     QString installPath() const;
     QString recoveryKitPath() const;
@@ -282,6 +285,16 @@ private:
     void setLeaseId(const QString &leaseId);
     void setConnectPending(bool pending);
     void setDeletionState(const QString &requestedAt, const QString &purgeAfter);
+    // Reads deletion timestamps from an error response and enters the
+    // dedicated deletion gate. Never falls back to the generic revoked screen.
+    void applyDeletionState(const QJsonObject &source);
+    void applyDeletionState(const ApiResult &result);
+    void enterDeletionPending();
+    // Fetches /legal/documents, compares versions with the per-install
+    // last-seen map and calls done() after choosing signed_in or legal_update.
+    void checkLegalVersionGate(bool consentCurrent, std::function<void()> done);
+    void storeLegalVersionsSeen();
+    QJsonObject knownLegalVersions() const;
     void persistConnectMaterial(const QString &sessionId, const QJsonObject &payload);
     QJsonObject loadConnectMaterial();
     void clearStoredConnectMaterial();
@@ -309,6 +322,7 @@ private:
     QString m_catalogUpdatedAt;
     QVariantMap m_device;
     QVariantList m_legalDocuments;
+    QVariantList m_legalRevisions;
     QVariantMap m_gamification;
     QVariantMap m_accountSummary;
     QString m_referralCode;
@@ -319,6 +333,7 @@ private:
     bool m_agreement = false;
     bool m_pdnConsent = false;
     QList<LegalDocumentInfo> m_documents;
+    QList<LegalRevisionInfo> m_revisionInfos;
     QString m_ageNotice;
 
     QString m_pendingPaymentId;
@@ -338,6 +353,9 @@ private:
     bool m_connectPending = false;
     bool m_logoutInProgress = false;
     bool m_logoutFinalizing = false;
+    // True while login/complete is being used only to retrieve the deletion
+    // grace window after another call reported account_deletion_pending.
+    bool m_deletionDiscovery = false;
     int m_logoutGeneration = 0;
     int m_sessionMutationSeq = 0;
 

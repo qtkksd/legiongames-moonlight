@@ -72,7 +72,7 @@ Item {
     // The shell shows a dedicated re-login/recovery gate instead of the app.
     readonly property bool authExpired: appState === "session_expired"
 
-    // app | onboarding | deletion | startup
+    // app | onboarding | documents | deletion | startup
     readonly property string mode: {
         if (!Api.available(api)) {
             return "startup"
@@ -84,6 +84,8 @@ Item {
         case "consent":
         case "onboarding":
             return "onboarding"
+        case "legal_update":
+            return "documents"
         case "deletion_pending":
             return "deletion"
         case "session_expired":
@@ -870,6 +872,10 @@ Item {
                  typeof deletionLoader.item.focusFirst === "function") {
             deletionLoader.item.focusFirst()
         }
+        else if (shell.mode === "documents" && documentsLoader.item &&
+                 typeof documentsLoader.item.focusFirst === "function") {
+            documentsLoader.item.focusFirst()
+        }
         else if (shell.mode === "onboarding" && onboardingLoader.item &&
                  typeof onboardingLoader.item.focusFirst === "function") {
             onboardingLoader.item.focusFirst()
@@ -904,6 +910,11 @@ Item {
             pageSource = ""
             wordsVisible = false
             recoveryVisible = false
+            if (mode === "documents") {
+                // The full-screen documents page supersedes the mid-session
+                // re-consent overlay; only one legal surface may be visible.
+                reconsentVisible = false
+            }
             dismissHealthNotice()
             if (mode === "onboarding") {
                 syncWords()
@@ -1530,7 +1541,8 @@ Item {
         z: 45
         backgroundSource: shell.mode === "app" ? appRow
                          : (shell.mode === "onboarding" ? onboardingLoader
-                         : (shell.mode === "deletion" ? deletionLoader : null))
+                         : (shell.mode === "documents" ? documentsLoader
+                         : (shell.mode === "deletion" ? deletionLoader : null)))
         retryAction: function() {
             Api.retryFailedStep(shell.api)
         }
@@ -1657,6 +1669,20 @@ Item {
         }
     }
 
+    // ---- documents updated ----------------------------------------------
+
+    Loader {
+        id: documentsLoader
+        anchors.fill: parent
+        active: shell.mode === "documents"
+        visible: active
+        source: "qrc:/gui/legion/DocumentsChangedView.qml"
+        onLoaded: {
+            item.shell = shell
+            item.activate()
+        }
+    }
+
     // ---- onboarding -----------------------------------------------------
 
     Loader {
@@ -1717,6 +1743,12 @@ Item {
     // Escape closes the app-level detail page before falling through to the
     // window (which opens the quit confirmation at the root).
     Keys.onEscapePressed: {
+        if (shell.mode === "documents" || shell.mode === "deletion") {
+            // Both are blocking legal/account gates. Escape must not dismiss
+            // the only screen that can resolve them.
+            event.accepted = true
+            return
+        }
         if (shell.wordsVisible) {
             event.accepted = true
             return

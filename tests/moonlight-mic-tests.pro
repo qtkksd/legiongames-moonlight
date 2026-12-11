@@ -30,6 +30,7 @@ SOURCES += \
     ../app/account/consent.cpp \
     ../app/account/cryptoutil.cpp \
     ../app/account/deeplink.cpp \
+    ../app/account/deletionstate.cpp \
     ../app/account/devicekey.cpp \
     ../app/account/updatemanifest.cpp \
     ../app/account/vault.cpp
@@ -41,6 +42,7 @@ HEADERS += \
     ../app/account/consent.h \
     ../app/account/cryptoutil.h \
     ../app/account/deeplink.h \
+    ../app/account/deletionstate.h \
     ../app/account/devicekey.h \
     ../app/account/updatemanifest.h \
     ../app/account/vault.h \

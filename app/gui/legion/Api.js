@@ -7,7 +7,7 @@
 //
 // Properties read by the UI:
 //   state, handle, onboardingStep, busy, lastError, lastErrorCode, words,
-//   catalogUpdatedAt, device, legalDocuments, ageNotice, installPath
+//   catalogUpdatedAt, device, legalDocuments, legalRevisions, ageNotice, installPath
 // Invokables used here:
 //   setConsent, submitConsent, registerAccount (legacy alias: register), login,
 //   logout, confirmWordsSaved, reissueWords, reprintRecoveryKit, recoverComplete,

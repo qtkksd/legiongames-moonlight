@@ -73,6 +73,9 @@ QString defaultMessageForCode(const QString &code)
     if (code == QLatin1String("consent_version_mismatch")) {
         return QStringLiteral("Документы обновились. Подтвердите новую версию.");
     }
+    if (code == QLatin1String("account_deletion_pending")) {
+        return QStringLiteral("Аккаунт ожидает удаления. Восстановите его или дождитесь срока.");
+    }
     if (code == QLatin1String("not_authenticated")) {
         return QStringLiteral("Нужно войти в аккаунт.");
     }
@@ -600,41 +603,25 @@ void AccountClient::startRequest(const Pending &pending)
     m_pending.insert(reply, pending);
 }
 
-void AccountClient::handleReply(QNetworkReply *reply, const Pending &pending)
+ApiResult AccountClient::parseResponse(const QByteArray &payload, int httpStatus,
+                                       bool transportFailure,
+                                       const QString &transportErrorCode)
 {
     ApiResult result;
-
-    const QVariant statusAttribute =
-        reply->attribute(QNetworkRequest::HttpStatusCodeAttribute);
-    result.httpStatus = statusAttribute.toInt();
-    result.requestId = QString::fromUtf8(reply->rawHeader("X-Request-Id"));
-    const QByteArray retryAfterHeader = reply->rawHeader("Retry-After").trimmed();
-    if (!retryAfterHeader.isEmpty()) {
-        bool ok = false;
-        const int seconds = retryAfterHeader.toInt(&ok);
-        if (ok && seconds > 0) {
-            result.retryAfterSeconds = seconds;
-        }
-    }
-
-    const QByteArray payload = reply->readAll();
-    const bool transportFailure =
-        reply->error() != QNetworkReply::NoError && !statusAttribute.isValid();
+    result.httpStatus = httpStatus;
+    result.networkError = transportFailure;
 
     QJsonParseError parseError;
     const QJsonDocument document = QJsonDocument::fromJson(payload, &parseError);
-    if (document.isObject()) {
+    const bool isObject = document.isObject();
+    if (isObject) {
         result.json = document.object();
     }
 
-    if (result.requestId.isEmpty()) {
-        result.requestId = result.json.value(QStringLiteral("request_id")).toString();
-    }
+    result.requestId = result.json.value(QStringLiteral("request_id")).toString();
+    result.ok = !transportFailure && httpStatus >= 200 && httpStatus < 300;
 
-    result.networkError = transportFailure;
-    result.ok = !transportFailure && result.httpStatus >= 200 && result.httpStatus < 300;
-
-    if (result.ok && !document.isObject()) {
+    if (result.ok && !isObject) {
         // A 2xx that is not a JSON object is not an app API response. Treat it
         // as a protocol error instead of letting empty fields reach the UI.
         result.ok = false;
@@ -645,22 +632,39 @@ void AccountClient::handleReply(QNetworkReply *reply, const Pending &pending)
     if (!result.ok) {
         const QJsonValue errorValue = result.json.value(QStringLiteral("error"));
         if (errorValue.isObject()) {
-            result.errorCode = errorValue.toObject().value(QStringLiteral("code")).toString();
+            const QJsonObject error = errorValue.toObject();
+            result.errorCode = error.value(QStringLiteral("code")).toString();
+            result.errorDetails = error.value(QStringLiteral("details")).toObject();
         }
         else if (errorValue.isString()) {
             result.errorCode = errorValue.toString();
         }
-        result.message = result.json.value(QStringLiteral("message")).toString();
+
+        // The shared envelope carries `details` at the top level next to
+        // `error`; a nested copy is accepted for older handlers. Top-level keys
+        // win because that is the authoritative envelope.
+        const QJsonValue detailsValue = result.json.value(QStringLiteral("details"));
+        if (detailsValue.isObject()) {
+            const QJsonObject details = detailsValue.toObject();
+            for (auto it = details.constBegin(); it != details.constEnd(); ++it) {
+                result.errorDetails.insert(it.key(), it.value());
+            }
+        }
+
+        const QString serverMessage =
+            result.json.value(QStringLiteral("message")).toString();
+        if (!serverMessage.isEmpty()) {
+            result.message = serverMessage;
+        }
 
         if (result.errorCode.isEmpty()) {
             if (transportFailure) {
-                result.errorCode =
-                    reply->error() == QNetworkReply::OperationCanceledError
-                        ? QStringLiteral("timeout")
-                        : QStringLiteral("network_error");
+                result.errorCode = transportErrorCode.isEmpty()
+                                       ? QStringLiteral("network_error")
+                                       : transportErrorCode;
             }
             else {
-                switch (result.httpStatus) {
+                switch (httpStatus) {
                 case 400:
                     result.errorCode = QStringLiteral("validation_error");
                     break;
@@ -706,6 +710,42 @@ void AccountClient::handleReply(QNetworkReply *reply, const Pending &pending)
     if (result.retryAfterSeconds <= 0) {
         result.retryAfterSeconds = result.json.value(QStringLiteral("retry_after")).toInt();
     }
+    return result;
+}
+
+void AccountClient::handleReply(QNetworkReply *reply, const Pending &pending)
+{
+    const QVariant statusAttribute =
+        reply->attribute(QNetworkRequest::HttpStatusCodeAttribute);
+    const int httpStatus = statusAttribute.toInt();
+    const QByteArray retryAfterHeader = reply->rawHeader("Retry-After").trimmed();
+
+    const QByteArray payload = reply->readAll();
+    const bool transportFailure =
+        reply->error() != QNetworkReply::NoError && !statusAttribute.isValid();
+    QString transportErrorCode;
+    if (transportFailure) {
+        transportErrorCode =
+            reply->error() == QNetworkReply::OperationCanceledError
+                ? QStringLiteral("timeout")
+                : QStringLiteral("network_error");
+    }
+
+    ApiResult result = parseResponse(payload, httpStatus, transportFailure,
+                                     transportErrorCode);
+    result.requestId = QString::fromUtf8(reply->rawHeader("X-Request-Id"));
+    if (result.requestId.isEmpty()) {
+        result.requestId = result.json.value(QStringLiteral("request_id")).toString();
+    }
+
+    if (!retryAfterHeader.isEmpty()) {
+        bool ok = false;
+        const int seconds = retryAfterHeader.toInt(&ok);
+        if (ok && seconds > 0) {
+            result.retryAfterSeconds = seconds;
+        }
+    }
+
     // Reads are safe to retry on transport/5xx/429 failures. Mutations are
     // deliberately never marked retryable here; their caller must reuse the
     // same client request id.

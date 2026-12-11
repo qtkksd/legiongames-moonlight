@@ -189,6 +189,7 @@ SOURCES += \
     account/consent.cpp \
     account/cryptoutil.cpp \
     account/deeplink.cpp \
+    account/deletionstate.cpp \
     account/devicekey.cpp \
     account/legionapi.cpp \
     account/recoverykit.cpp \
@@ -246,6 +247,7 @@ HEADERS += \
     account/consent.h \
     account/cryptoutil.h \
     account/deeplink.h \
+    account/deletionstate.h \
     account/devicekey.h \
     account/legionapi.h \
     account/recoverykit.h \

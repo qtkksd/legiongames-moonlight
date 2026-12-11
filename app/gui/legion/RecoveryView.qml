@@ -275,21 +275,32 @@ LegionView {
                         Layout.alignment: Qt.AlignTop
                         checked: recovery.pdnChecked
                         onToggled: recovery.pdnChecked = checked
-                        Accessible.name: qsTr("Я принимаю политику обработки ПДн и даю согласие на обработку")
+                        Accessible.name: qsTr("Я даю согласие на обработку персональных данных")
                     }
 
                     Text {
                         Layout.fillWidth: true
                         textFormat: Text.RichText
-                        text: qsTr("Я принимаю <a href=\"%1\">политику обработки ПДн</a> " +
-                                   "и даю <a href=\"%2\">согласие на обработку</a>.")
-                                  .arg(recovery.policyDocUrl)
+                        text: qsTr("Я даю <a href=\"%1\">согласие на обработку персональных данных</a>.")
                                   .arg(recovery.consentDocUrl)
                         color: Theme.text
                         font.pointSize: Theme.fontSubtitle
                         wrapMode: Text.Wrap
                         onLinkActivated: recovery.openUrl(link)
                     }
+                }
+
+                // The Policy is information, not a third consent document.
+                Text {
+                    Layout.fillWidth: true
+                    textFormat: Text.RichText
+                    text: qsTr("<a href=\"%1\">Политика обработки персональных данных</a> — " +
+                               "информационный документ, отдельного согласия не требует.")
+                              .arg(recovery.policyDocUrl)
+                    color: Theme.textMuted
+                    font.pointSize: Theme.fontBody
+                    wrapMode: Text.Wrap
+                    onLinkActivated: recovery.openUrl(link)
                 }
 
                 Label {

@@ -21,6 +21,10 @@ struct ApiResult
     bool ok = false;
     int httpStatus = 0;
     QJsonObject json;
+    // Server error envelope `details` (for example the deletion grace window
+    // on `account_deletion_pending`). Top-level details win over a nested
+    // `error.details` object.
+    QJsonObject errorDetails;
     QString errorCode;
     QString message;
     QString requestId;
@@ -77,6 +81,14 @@ public:
                                  const QString &path, QString *errorCode);
     static bool isRetryableRequest(const QByteArray &method, bool networkError, int httpStatus);
     static bool isPinnedCertificate(const QByteArray &digest);
+
+    // Parses an app API response body into ApiResult. Exposed so response
+    // parsing (error envelope and `details`) has a direct unit test without a
+    // network. `transportErrorCode` is used only when no server error code is
+    // present and `transportFailure` is true.
+    static ApiResult parseResponse(const QByteArray &payload, int httpStatus,
+                                   bool transportFailure = false,
+                                   const QString &transportErrorCode = QString());
 
     // Terminal authentication failures: the stored device key may still be
     // valid, but the session cannot be used again without a new login

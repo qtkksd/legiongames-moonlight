@@ -10,9 +10,47 @@ namespace {
 
 const char kUserAgreement[] = "user_agreement";
 const char kPdnConsent[] = "pdn_consent";
+const char kPrivacyPolicy[] = "privacy_policy";
 const char kLocale[] = "ru-RU";
 
 QString s_pendingReferralCode;
+
+QStringList stringList(const QJsonValue &value)
+{
+    QStringList list;
+    if (value.isArray()) {
+        for (const QJsonValue &item : value.toArray()) {
+            const QString text = item.toString().trimmed();
+            if (!text.isEmpty()) {
+                list.append(text);
+            }
+        }
+    }
+    else if (value.isString()) {
+        // A single point number is accepted so the parser does not lose data if
+        // a server build emits a scalar instead of a one-element array.
+        const QString text = value.toString().trimmed();
+        if (!text.isEmpty()) {
+            list.append(text);
+        }
+    }
+    return list;
+}
+
+LegalDocumentChanges changesFromJson(const QJsonObject &object)
+{
+    LegalDocumentChanges changes;
+    QJsonObject source = object.value(QStringLiteral("changes")).toObject();
+    if (source.isEmpty()) {
+        // Tolerate the three arrays at the document level when a server build
+        // has not wrapped them in `changes` yet.
+        source = object;
+    }
+    changes.changed = stringList(source.value(QStringLiteral("changed")));
+    changes.added = stringList(source.value(QStringLiteral("added")));
+    changes.removed = stringList(source.value(QStringLiteral("removed")));
+    return changes;
+}
 
 bool isValidSha256(const QString &value)
 {
@@ -86,6 +124,11 @@ QString Consent::pdnConsentId()
     return QString::fromLatin1(kPdnConsent);
 }
 
+QString Consent::privacyPolicyId()
+{
+    return QString::fromLatin1(kPrivacyPolicy);
+}
+
 QList<LegalDocumentInfo> Consent::staticDocuments()
 {
     LegalDocumentInfo agreement;
@@ -128,9 +171,14 @@ bool Consent::documentsFromJson(const QJsonObject &response,
         LegalDocumentInfo document;
         document.documentId = object.value(QStringLiteral("document_id")).toString();
         document.version = object.value(QStringLiteral("version")).toString();
+        document.previousVersion =
+            object.value(QStringLiteral("previous_version")).toString();
         document.sha256 = object.value(QStringLiteral("sha256")).toString();
         document.url = object.value(QStringLiteral("url")).toString();
         document.locale = object.value(QStringLiteral("locale")).toString();
+        document.title = object.value(QStringLiteral("title")).toString();
+        document.effectiveAt = object.value(QStringLiteral("effective_at")).toString();
+        document.changes = changesFromJson(object);
         if (document.documentId.isEmpty()) {
             continue;
         }
@@ -159,6 +207,69 @@ bool Consent::find(const QList<LegalDocumentInfo> &documents, const QString &doc
                    LegalDocumentInfo *out)
 {
     return pickDocument(documents, documentId, out);
+}
+
+QList<LegalRevisionInfo> Consent::revisionsFromJson(const QJsonObject &response)
+{
+    QList<LegalRevisionInfo> revisions;
+    auto append = [&revisions](const QJsonObject &object, const QString &fallbackId) {
+        LegalRevisionInfo revision;
+        revision.documentId =
+            object.value(QStringLiteral("document_id")).toString(fallbackId);
+        revision.version = object.value(QStringLiteral("version")).toString();
+        revision.previousVersion =
+            object.value(QStringLiteral("previous_version")).toString();
+        revision.url = object.value(QStringLiteral("url")).toString();
+        revision.locale = object.value(QStringLiteral("locale")).toString();
+        revision.effectiveAt = object.value(QStringLiteral("effective_at")).toString();
+        revision.changes = changesFromJson(object);
+        if (revision.documentId.isEmpty() || revision.version.isEmpty()) {
+            return;
+        }
+        for (const LegalRevisionInfo &existing : revisions) {
+            if (existing.documentId == revision.documentId &&
+                existing.version == revision.version) {
+                return;
+            }
+        }
+        revisions.append(revision);
+    };
+
+    const QJsonValue topLevel = response.value(QStringLiteral("revisions"));
+    if (topLevel.isArray()) {
+        for (const QJsonValue &item : topLevel.toArray()) {
+            append(item.toObject(), QString());
+        }
+    }
+    else if (topLevel.isObject()) {
+        const QJsonObject byDocument = topLevel.toObject();
+        for (auto it = byDocument.constBegin(); it != byDocument.constEnd(); ++it) {
+            if (!it.value().isArray()) {
+                continue;
+            }
+            for (const QJsonValue &item : it.value().toArray()) {
+                append(item.toObject(), it.key());
+            }
+        }
+    }
+
+    const QJsonValue rawDocuments = response.value(QStringLiteral("documents"));
+    if (rawDocuments.isArray()) {
+        for (const QJsonValue &item : rawDocuments.toArray()) {
+            const QJsonObject object = item.toObject();
+            const QString documentId =
+                object.value(QStringLiteral("document_id")).toString();
+            const QJsonValue nested = object.value(QStringLiteral("revisions"));
+            if (!nested.isArray()) {
+                continue;
+            }
+            for (const QJsonValue &revision : nested.toArray()) {
+                append(revision.toObject(), documentId);
+            }
+        }
+    }
+
+    return revisions;
 }
 
 QJsonObject Consent::buildPayload(const QString &ceremonyId, bool agreement, bool pdnConsent,
@@ -243,6 +354,38 @@ QByteArray Consent::signedBytes(const QJsonObject &payload)
 void Consent::setPendingReferralCode(const QString &code)
 {
     s_pendingReferralCode = code.trimmed();
+}
+
+bool Consent::versionMapMatches(const QJsonObject &seen,
+                                const QList<LegalDocumentInfo> &documents)
+{
+    if (seen.isEmpty() || documents.isEmpty()) {
+        return false;
+    }
+
+    bool checked = false;
+    for (const LegalDocumentInfo &document : documents) {
+        if (document.documentId.isEmpty() || document.version.isEmpty()) {
+            continue;
+        }
+        checked = true;
+        if (seen.value(document.documentId).toString() != document.version) {
+            return false;
+        }
+    }
+    return checked;
+}
+
+QJsonObject Consent::versionMap(const QList<LegalDocumentInfo> &documents)
+{
+    QJsonObject map;
+    for (const LegalDocumentInfo &document : documents) {
+        if (document.documentId.isEmpty() || document.version.isEmpty()) {
+            continue;
+        }
+        map.insert(document.documentId, document.version);
+    }
+    return map;
 }
 
 bool Consent::isCurrent(const QJsonObject &storedRecord,
