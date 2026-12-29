@@ -1,0 +1,173 @@
+// Manual rollback: validate a signed schema-2 version in the selected channel
+// (prod or stg), require Jenkins input approval, then atomically repoint latest.
+pipeline {
+  agent none
+  options { timestamps(); disableConcurrentBuilds() }
+  parameters {
+    choice(name: 'CHANNEL', choices: ['prod', 'stg'],
+           description: 'Channel to roll back: prod (/pkgs/moonlight/latest) or stg (/pkgs/moonlight/stg/latest)')
+    string(name: 'VERSION', defaultValue: '',
+           description: 'Target signed schema-2 version (without leading v); default is the previous valid version')
+    booleanParam(name: 'DRY_RUN', defaultValue: false,
+                 description: 'Validate and print the rollback target without changing latest')
+  }
+  stages {
+    stage('Validate rollback target') {
+      agent { label 'controller' }
+      steps {
+        checkout scm
+        script {
+          env.ROLLBACK_CHANNEL = (params.CHANNEL ?: 'prod').toString().trim().toLowerCase()
+          if (!(env.ROLLBACK_CHANNEL in ['prod', 'stg'])) {
+            error('CHANNEL must be prod or stg')
+          }
+          env.ROLLBACK_VERSION_PARAM = (params.VERSION ?: '').toString().trim()
+          env.DRY_RUN_FLAG = params.DRY_RUN ? 'true' : 'false'
+          env.ROLLBACK_APPROVED = 'false'
+        }
+        sh '''#!/bin/bash
+set -euo pipefail
+umask 077
+META="${WORKSPACE}/rollback.properties"
+rm -f "$META"
+
+SECRETS=$(mktemp -d "${WORKSPACE}/.verifykeys.XXXXXX")
+cleanup_keys() { rm -rf "$SECRETS"; }
+trap cleanup_keys EXIT
+chmod 700 "$SECRETS"
+fetch_key() {
+  local field="$1"
+  local out="$2"
+  if [ "${ROLLBACK_CHANNEL}" = "stg" ]; then
+    OPENBAO_MOUNT_POINT=stg bao-get moonlight "$field" > "$out"
+  else
+    bao-get moonlight "$field" > "$out"
+  fi
+  chmod 600 "$out"
+  if [ ! -s "$out" ]; then
+    echo "ERROR: OpenBao field ${field} is empty or unavailable" >&2
+    exit 1
+  fi
+}
+fetch_key ED25519_PRIVATE_KEY "${SECRETS}/ed25519.pem"
+fetch_key RSA_PSS_PRIVATE_KEY "${SECRETS}/rsa.pem"
+
+python3 scripts/rollback-target.py \
+  --pkgs-root /pkgs/moonlight \
+  --channel "${ROLLBACK_CHANNEL}" \
+  --version "${ROLLBACK_VERSION_PARAM}" \
+  --ed25519-key "${SECRETS}/ed25519.pem" \
+  --rsa-key "${SECRETS}/rsa.pem" \
+  --metadata "$META"
+
+rm -rf "$SECRETS"
+trap - EXIT
+'''
+        script {
+          def meta = readProperties file: 'rollback.properties'
+          env.ROLLBACK_MANIFEST_CHANNEL = meta.ROLLBACK_MANIFEST_CHANNEL
+          env.ROLLBACK_CURRENT = meta.ROLLBACK_CURRENT
+          env.ROLLBACK_VERSION = meta.ROLLBACK_VERSION
+          env.ROLLBACK_RELEASE_DIR = meta.ROLLBACK_RELEASE_DIR
+          env.ROLLBACK_TARGET_DIR = meta.ROLLBACK_TARGET_DIR
+          env.ROLLBACK_BUILD = meta.ROLLBACK_BUILD
+          env.ROLLBACK_COMMIT = meta.ROLLBACK_COMMIT
+          env.ROLLBACK_COMMIT_FULL = meta.ROLLBACK_COMMIT_FULL
+          currentBuild.description = "rollback ${meta.ROLLBACK_CHANNEL} ${meta.ROLLBACK_CURRENT} -> ${meta.ROLLBACK_RELEASE_DIR}"
+          echo "Rollback plan channel=${meta.ROLLBACK_CHANNEL} current=${meta.ROLLBACK_CURRENT} target=${meta.ROLLBACK_RELEASE_DIR} version=${meta.ROLLBACK_VERSION} build=${meta.ROLLBACK_BUILD} commit=${meta.ROLLBACK_COMMIT_FULL}"
+        }
+      }
+    }
+
+    stage('Approve rollback') {
+      agent { label 'controller' }
+      when {
+        expression { env.DRY_RUN_FLAG != 'true' }
+      }
+      steps {
+        script {
+          def message = """Roll back Moonlight channel ${env.ROLLBACK_CHANNEL}?
+
+Current latest: ${env.ROLLBACK_CURRENT}
+Target version: ${env.ROLLBACK_RELEASE_DIR} (manifest version ${env.ROLLBACK_VERSION}, build ${env.ROLLBACK_BUILD})
+Commit: ${env.ROLLBACK_COMMIT_FULL}
+Manifest/signatures/checksums were validated before this prompt.
+
+Approving atomically repoints ${env.ROLLBACK_CHANNEL == 'stg' ? '/pkgs/moonlight/stg/latest' : '/pkgs/moonlight/latest'} to ${env.ROLLBACK_RELEASE_DIR}. Version directories and manifests are not modified."""
+          input message: message, ok: 'Approve rollback'
+          env.ROLLBACK_APPROVED = 'true'
+        }
+      }
+    }
+
+    stage('Apply rollback') {
+      agent { label 'controller' }
+      steps {
+        script {
+          if (env.DRY_RUN_FLAG == 'true') {
+            echo "DRY_RUN=true: skipping latest repoint for ${env.ROLLBACK_CHANNEL} ${env.ROLLBACK_RELEASE_DIR}"
+          } else {
+            if (env.ROLLBACK_APPROVED != 'true') {
+              error('Rollback approval is missing; refusing to change latest')
+            }
+            sh '''#!/bin/bash
+set -euo pipefail
+umask 077
+if [ "${ROLLBACK_CHANNEL}" = "stg" ]; then
+  CHANNEL_ROOT="/pkgs/moonlight/stg"
+  EXPECT_CHANNEL="staging"
+else
+  CHANNEL_ROOT="/pkgs/moonlight"
+  EXPECT_CHANNEL="stable"
+fi
+TARGET_DIR="${CHANNEL_ROOT}/${ROLLBACK_RELEASE_DIR}"
+if [ -z "${ROLLBACK_RELEASE_DIR}" ] || [ ! -d "${TARGET_DIR}" ]; then
+  echo "ERROR: rollback target missing: ${TARGET_DIR}" >&2
+  exit 1
+fi
+
+SECRETS=$(mktemp -d "${WORKSPACE}/.verifykeys.XXXXXX")
+cleanup_keys() { rm -rf "$SECRETS"; }
+trap cleanup_keys EXIT
+chmod 700 "$SECRETS"
+fetch_key() {
+  local field="$1"
+  local out="$2"
+  if [ "${ROLLBACK_CHANNEL}" = "stg" ]; then
+    OPENBAO_MOUNT_POINT=stg bao-get moonlight "$field" > "$out"
+  else
+    bao-get moonlight "$field" > "$out"
+  fi
+  chmod 600 "$out"
+  if [ ! -s "$out" ]; then
+    echo "ERROR: OpenBao field ${field} is empty or unavailable" >&2
+    exit 1
+  fi
+}
+fetch_key ED25519_PRIVATE_KEY "${SECRETS}/ed25519.pem"
+fetch_key RSA_PSS_PRIVATE_KEY "${SECRETS}/rsa.pem"
+
+# Re-validate immediately before repointing in case the target changed while
+# waiting for approval.
+python3 scripts/validate-update-manifest.py \
+  --input "${TARGET_DIR}/manifest.json" \
+  --expect-channel "${EXPECT_CHANNEL}" \
+  --expect-version "${ROLLBACK_VERSION}" \
+  --asset-root "${TARGET_DIR}" \
+  --ed25519-key "${SECRETS}/ed25519.pem" \
+  --rsa-key "${SECRETS}/rsa.pem"
+
+rm -rf "$SECRETS"
+trap - EXIT
+
+LINK_TMP="${CHANNEL_ROOT}/.latest.${BUILD_NUMBER:-$$}.$$"
+ln -sfn "${ROLLBACK_RELEASE_DIR}" "${LINK_TMP}"
+mv -Tf "${LINK_TMP}" "${CHANNEL_ROOT}/latest"
+echo "Rolled back ${ROLLBACK_CHANNEL} ${ROLLBACK_CURRENT} -> ${ROLLBACK_RELEASE_DIR}"
+'''
+          }
+        }
+      }
+    }
+  }
+}
