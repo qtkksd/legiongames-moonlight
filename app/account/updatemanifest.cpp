@@ -12,24 +12,23 @@
 #include <openssl/evp.h>
 
 // ---------------------------------------------------------------------------
-// UPDATE TRUST ANCHOR (PLACEHOLDER - MUST BE REPLACED BEFORE RELEASE)
+// UPDATE TRUST ANCHOR
 //
-// `kUpdateKeys` pins the Ed25519 public keys that sign the update manifest.
-// The entry shipped here is a placeholder: 32 zero bytes. No real signature can
-// verify against it, so the updater fails closed and refuses every update until
-// the operator replaces the bytes with the production key from WP0 key custody.
-// The key id "prod-2026-01" is the documented rotation slot; add a second entry
-// for a new key id during rotation and keep the old one until the cohort moved.
+// `kUpdateKeys` pins the Ed25519 public key that signs the update manifest.
+// The production key is installed; its private key lives in OpenBao under
+// prod/moonlight and is never compiled into the client. Add a second entry
+// with a new key id during rotation and keep the old one until the cohort has
+// moved.
 //
 // Do not weaken this to "accept if not configured": a client that downloads and
 // executes an unverified installer hands full vault access to the update
 // channel.
 // ---------------------------------------------------------------------------
-static const unsigned char kPlaceholderKey[32] = {
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+static const unsigned char kProdKey[32] = {
+    0xce, 0xbd, 0x8a, 0x37, 0x59, 0xc2, 0x04, 0xbc,
+    0xda, 0x89, 0x3b, 0x1c, 0x4b, 0x22, 0x3b, 0x8d,
+    0xc9, 0x78, 0xc3, 0x3f, 0x4d, 0x2c, 0x1a, 0x85,
+    0xd4, 0xe9, 0xfd, 0xbb, 0x52, 0x10, 0x29, 0x7d,
 };
 
 namespace {
@@ -41,7 +40,7 @@ struct PinnedKey
 };
 
 const PinnedKey kUpdateKeys[] = {
-    { "prod-2026-01", kPlaceholderKey },
+    { "prod-2026-01", kProdKey },
 };
 
 bool isPlaceholder(const QByteArray &key)
