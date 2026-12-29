@@ -1,5 +1,5 @@
 ---
-name: Build - Windows
+name: Build - Windows and macOS
 permissions:
   contents: read
 
@@ -22,6 +22,9 @@ jobs:
           # Windows
           - os: windows-2025
             qt_version: 6.11.0
+          # macOS
+          - os: macos-15
+            qt_version: 6.11.0
 
     runs-on: ${{ matrix.os }}
 
@@ -31,6 +34,12 @@ jobs:
         with:
           submodules: 'recursive'
           fetch-depth: 1
+
+      - name: Install create-dmg (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install node
+          npm install --global create-dmg
 
       - name: Install Qt
         uses: jurplel/install-qt-action@v4
@@ -70,8 +79,13 @@ jobs:
           QT_PATH: ${{ runner.workspace }}\Qt\${{ matrix.qt_version }}\msvc2022_arm64\bin
 
       - name: Build Package
-        shell: cmd
-        run: scripts\generate-bundle.bat Release
+        shell: pwsh
+        run: |
+          if ($Env:RUNNER_OS -eq "Windows") {
+            cmd /c scripts\generate-bundle.bat Release
+          } else {
+            bash scripts/generate-dmg.sh Release
+          }
 
       - name: Upload Binaries (Windows x64)
         uses: actions/upload-artifact@v5
@@ -97,10 +111,20 @@ jobs:
           path: build/installer-Release/MoonlightSetup-*.exe
           if-no-files-found: error
 
+      - name: Upload Binaries (macOS)
+        uses: actions/upload-artifact@v5
+        if: runner.os == 'macOS'
+        with:
+          name: Moonlight-${{ runner.os }}-${{ env.CI_VERSION }}
+          path: build/installer-Release/*.dmg
+          compression-level: 0
+          if-no-files-found: error
+
       - name: Upload Symbols
         uses: actions/upload-artifact@v5
         with:
           name: zDevDbgSyms-${{ runner.os }}-${{ env.CI_VERSION }}
           path: |
+            build/installer-*/*.dsym/*
             build/symbols-*/*.pdb
           if-no-files-found: error
