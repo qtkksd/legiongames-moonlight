@@ -31,6 +31,7 @@ function presentationFor(code) {
     switch (code) {
     case "rate_limited":
     case "client_update_required":
+    case "netbird_update_required":
         return "banner"
     case "queue_deadline_expired":
         return "popup"
@@ -55,6 +56,8 @@ function toneFor(code) {
     }
     switch (code) {
     case "rate_limited":
+    case "client_update_required":
+    case "netbird_update_required":
     case "queue_deadline_expired":
     case "club_full":
     case "no_available_pc":
@@ -103,6 +106,18 @@ function forError(code, message) {
             tone: "warning",
             title: "Нужно обновить приложение",
             text: "Эта версия больше не поддерживается. Скачайте обновление.",
+            detail: detail,
+            actionText: "",
+            retryable: false,
+            presentation: "banner"
+        }
+    }
+    if (code === "netbird_update_required") {
+        return {
+            code: "netbird_update_required",
+            tone: "warning",
+            title: "Нужно обновить NetBird",
+            text: "Эта версия NetBird больше не поддерживается. Обновите NetBird.",
             detail: detail,
             actionText: "",
             retryable: false,

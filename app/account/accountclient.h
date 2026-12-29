@@ -59,6 +59,12 @@ public:
     static QString apiBaseUrl();
     static QString clientVersion();
 
+    // Latest known installed NetBird version. Sent as X-Netbird-Version on
+    // requests so the server can enforce its minimum NetBird version. The
+    // value is cached statically and never blocks or alters the device proof.
+    static void setNetbirdVersion(const QString &version);
+    static QString netbirdVersion();
+
     // Absolute URL for a path below the account API base (which already ends
     // in /app/v1), e.g. apiUrl("/sessions/<id>/pin"). Every credential-bearing
     // caller (account API, lease PIN relay) must resolve its URL here so a

@@ -34,6 +34,7 @@
 #include "../app/account/deletionstate.h"
 #include "../app/account/devicekey.h"
 #include "../app/account/updatemanifest.h"
+#include "../app/account/updatepolicy.h"
 #include "../app/account/vault.h"
 
 namespace {
@@ -961,6 +962,161 @@ private slots:
         QList<LegalDocumentInfo> rejected;
         QVERIFY(!Consent::documentsFromJson(incomplete, &rejected, &errorCode));
         QCOMPARE(errorCode, QStringLiteral("legal_unavailable"));
+    }
+
+    void version_compare_handles_semver_and_awg_builds()
+    {
+        QCOMPARE(UpdatePolicy::compareVersions(QStringLiteral("6.2.14"),
+                                               QStringLiteral("6.2.14")), 0);
+        QVERIFY(UpdatePolicy::compareVersions(QStringLiteral("6.2.14"),
+                                              QStringLiteral("6.3.0")) < 0);
+        QVERIFY(UpdatePolicy::compareVersions(QStringLiteral("1.10.0"),
+                                              QStringLiteral("1.9.9")) > 0);
+        QCOMPARE(UpdatePolicy::compareVersions(QStringLiteral("v1.2.3+abc"),
+                                               QStringLiteral("1.2.3")), 0);
+        QVERIFY(UpdatePolicy::compareVersions(QStringLiteral("0.79.0-awg.9"),
+                                              QStringLiteral("0.79.0-awg.12")) < 0);
+        QVERIFY(UpdatePolicy::compareVersions(QStringLiteral("0.79.0-awg.12"),
+                                              QStringLiteral("0.79.0-awg.12")) == 0);
+        // Semver: a prerelease sorts before the same core release.
+        QVERIFY(UpdatePolicy::compareVersions(QStringLiteral("0.79.0-awg.12"),
+                                              QStringLiteral("0.79.0")) < 0);
+        QVERIFY(UpdatePolicy::compareVersions(QStringLiteral("0.80.0"),
+                                              QStringLiteral("0.79.0-awg.12")) > 0);
+    }
+
+    void update_policy_parses_envelope_and_minimums()
+    {
+        const QByteArray raw = QByteArrayLiteral(
+            "{\"ok\":true,\"request_id\":\"req-1\","
+            "\"moonlight\":{\"minimum_version\":{\"windows\":\"6.3.0\","
+            "\"macos\":\"6.3.0\",\"linux\":\"6.3.0\"}},"
+            "\"netbird\":{\"minimum_version\":{\"windows\":\"0.79.0-awg.12\","
+            "\"macos\":\"0.79.0-awg.12\",\"linux\":\"0.79.0-awg.12\"}},"
+            "\"pkgs\":{\"base_url\":\"https://pkgs.legiongames.ru\","
+            "\"moonlight_manifest_url\":\"https://pkgs.legiongames.ru/moonlight/latest/manifest.json\","
+            "\"netbird_manifest_url\":\"https://pkgs.legiongames.ru/netbird/latest/manifest.json\","
+            "\"netbird_version_url\":\"https://pkgs.legiongames.ru/netbird/latest/version\"}}");
+        ServerUpdatePolicy policy;
+        QString errorCode;
+        QVERIFY2(UpdatePolicy::parseServerPolicy(raw, &policy, &errorCode),
+                 qPrintable(errorCode));
+        QCOMPARE(policy.requestId, QStringLiteral("req-1"));
+        QCOMPARE(policy.minimumFor(QStringLiteral("moonlight"), QStringLiteral("linux")),
+                 QStringLiteral("6.3.0"));
+        QCOMPARE(policy.minimumFor(QStringLiteral("netbird"), QStringLiteral("windows")),
+                 QStringLiteral("0.79.0-awg.12"));
+        QCOMPARE(policy.pkgsBaseUrl, QStringLiteral("https://pkgs.legiongames.ru"));
+        QCOMPARE(policy.moonlightManifestUrl,
+                 QStringLiteral("https://pkgs.legiongames.ru/moonlight/latest/manifest.json"));
+        QCOMPARE(policy.netbirdVersionUrl,
+                 QStringLiteral("https://pkgs.legiongames.ru/netbird/latest/version"));
+
+        QVERIFY(!UpdatePolicy::parseServerPolicy(QByteArrayLiteral("not json"),
+                                                 &policy, &errorCode));
+        QVERIFY(!UpdatePolicy::parseServerPolicy(QByteArrayLiteral("{\"ok\":false}"),
+                                                 &policy, &errorCode));
+    }
+
+    void netbird_status_and_install_parse_and_decide()
+    {
+        const QByteArray statusRaw = QByteArrayLiteral(
+            "{\"supported\":true,\"current_version\":\"0.79.0-awg.9\","
+            "\"latest_version\":\"0.79.0-awg.12\",\"update_available\":true,"
+            "\"required\":false,\"installing\":false,\"error\":\"\"}");
+        NetbirdUpdateStatus status;
+        QString errorCode;
+        QVERIFY2(UpdatePolicy::parseNetbirdStatus(statusRaw, &status, &errorCode),
+                 qPrintable(errorCode));
+        QVERIFY(status.supported);
+        QCOMPARE(status.currentVersion, QStringLiteral("0.79.0-awg.9"));
+        QCOMPARE(status.latestVersion, QStringLiteral("0.79.0-awg.12"));
+        QVERIFY(status.updateAvailable);
+        QVERIFY(!status.required);
+
+        // Optional update when the policy is silent and the CLI flags offer.
+        QVERIFY(UpdatePolicy::netbirdUpdateAvailable(
+            status, QStringLiteral("0.79.0-awg.9"), false));
+
+        // Server minimum turns the same status into a mandatory update.
+        QString minimum;
+        QVERIFY(UpdatePolicy::netbirdUpdateRequired(
+            status, QStringLiteral("0.79.0-awg.12"), &minimum));
+        QCOMPARE(minimum, QStringLiteral("0.79.0-awg.12"));
+        QVERIFY(UpdatePolicy::netbirdUpdateAvailable(
+            status, QStringLiteral("0.79.0-awg.12"), true));
+
+        NetbirdUpdateStatus notRequired;
+        notRequired.currentVersion = QStringLiteral("0.79.0-awg.12");
+        QVERIFY(!UpdatePolicy::netbirdUpdateRequired(
+            notRequired, QStringLiteral("0.79.0-awg.12")));
+        QVERIFY(!UpdatePolicy::netbirdUpdateAvailable(
+            notRequired, QStringLiteral("0.79.0-awg.12"), false));
+
+        NetbirdUpdateStatus cliRequired;
+        cliRequired.required = true;
+        QVERIFY(UpdatePolicy::netbirdUpdateRequired(cliRequired, QString()));
+
+        // Unknown/missing command output is tolerated as unparseable, not a gate.
+        QVERIFY(!UpdatePolicy::parseNetbirdStatus(
+            QByteArrayLiteral("unknown command"), &status, &errorCode));
+        QVERIFY(UpdatePolicy::parseNetbirdStatus(
+            QByteArrayLiteral("{\"supported\":false,\"error\":\"unsupported\"}"),
+            &status, &errorCode));
+        QVERIFY(!status.supported);
+        QVERIFY(!status.required);
+        QVERIFY(!status.updateAvailable);
+
+        const QByteArray installRaw = QByteArrayLiteral(
+            "{\"ok\":true,\"installing\":true,"
+            "\"current_version\":\"0.79.0-awg.9\","
+            "\"latest_version\":\"0.79.0-awg.12\",\"message\":\"started\",\"error\":\"\"}");
+        NetbirdInstallResult install;
+        QVERIFY2(UpdatePolicy::parseNetbirdInstall(installRaw, &install, &errorCode),
+                 qPrintable(errorCode));
+        QVERIFY(install.ok);
+        QVERIFY(install.installing);
+        QCOMPARE(install.message, QStringLiteral("started"));
+
+        const QByteArray failedRaw = QByteArrayLiteral(
+            "{\"ok\":false,\"installing\":false,\"error\":\"permission denied\"}");
+        QVERIFY(UpdatePolicy::parseNetbirdInstall(failedRaw, &install, &errorCode));
+        QVERIFY(!install.ok);
+        QCOMPARE(install.error, QStringLiteral("permission denied"));
+    }
+
+    void account_client_netbird_header_cache_and_426_details()
+    {
+        const QString previous = AccountClient::netbirdVersion();
+        AccountClient::setNetbirdVersion(QStringLiteral("0.79.0-awg.12"));
+        QCOMPARE(AccountClient::netbirdVersion(), QStringLiteral("0.79.0-awg.12"));
+        AccountClient::setNetbirdVersion(previous);
+
+        // The device proof payload is body/method/path only and is not
+        // affected by the additional NetBird version header.
+        const QByteArray proof = AccountClient::proofPayload(
+            QByteArray(), QStringLiteral("GET"), QStringLiteral("/app/v1/me"),
+            1000, 1060, QByteArrayLiteral("jti"));
+        QVERIFY(proof.contains("\"htu\":\"/app/v1/me\""));
+
+        const QByteArray body = QByteArrayLiteral(
+            "{\"ok\":false,\"error\":\"netbird_update_required\","
+            "\"message\":\"Обновите NetBird.\","
+            "\"details\":{\"minimum\":\"0.79.0-awg.12\","
+            "\"platform\":\"linux\",\"component\":\"netbird\"}}");
+        const ApiResult result = AccountClient::parseResponse(body, 426);
+        QVERIFY(!result.ok);
+        QCOMPARE(result.httpStatus, 426);
+        QCOMPARE(result.errorCode, QStringLiteral("netbird_update_required"));
+        QCOMPARE(result.errorDetails.value(QStringLiteral("minimum")).toString(),
+                 QStringLiteral("0.79.0-awg.12"));
+        QCOMPARE(result.errorDetails.value(QStringLiteral("platform")).toString(),
+                 QStringLiteral("linux"));
+        QCOMPARE(result.errorDetails.value(QStringLiteral("component")).toString(),
+                 QStringLiteral("netbird"));
+
+        const ApiResult bare426 = AccountClient::parseResponse(QByteArrayLiteral("{}"), 426);
+        QCOMPARE(bare426.errorCode, QStringLiteral("client_update_required"));
     }
 
     void manifest_placeholder_fails_closed()

@@ -894,6 +894,9 @@ function errorText(code, message) {
     case "client_update_required":
         text = "Обновите приложение, чтобы продолжить."
         break
+    case "netbird_update_required":
+        text = "Обновите NetBird, чтобы продолжить."
+        break
     case "club_available":
     case "club_unavailable":
         text = "Клуб сейчас недоступен. Обновите список или выберите другой."

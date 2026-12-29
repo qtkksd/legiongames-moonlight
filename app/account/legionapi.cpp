@@ -480,6 +480,9 @@ void LegionApi::setLeaseId(const QString &leaseId)
         return;
     }
     m_leaseId = normalized;
+    if (normalized.isEmpty()) {
+        setStreamActiveInternal(false);
+    }
     // A different/empty lease invalidates the previous health token. The new
     // lease is started explicitly after /connect or /sessions/current.
     stopHealthAgent();
@@ -555,8 +558,23 @@ void LegionApi::setHealthPhase(const QString &phase)
     }
 }
 
+void LegionApi::setStreamActiveInternal(bool active)
+{
+    if (m_streamActive == active) {
+        return;
+    }
+    m_streamActive = active;
+    emit streamActiveChanged();
+}
+
+void LegionApi::reportStreamActive(bool active)
+{
+    setStreamActiveInternal(active);
+}
+
 void LegionApi::reportStreamStarted()
 {
+    setStreamActiveInternal(true);
     if (m_healthAgent == nullptr) {
         return;
     }
@@ -569,6 +587,7 @@ void LegionApi::reportStreamStarted()
 
 void LegionApi::reportFirstFrame()
 {
+    setStreamActiveInternal(true);
     if (m_healthAgent == nullptr) {
         return;
     }
@@ -580,6 +599,7 @@ void LegionApi::reportFirstFrame()
 
 void LegionApi::reportStreamEnded()
 {
+    setStreamActiveInternal(false);
     if (m_healthAgent == nullptr) {
         return;
     }
@@ -592,6 +612,60 @@ void LegionApi::reportStreamEnded()
     m_healthAgent->setPhaseStream(QStringLiteral("active"),
                                   QStringLiteral("detached"), false);
     m_healthAgent->submitReport();
+}
+
+void LegionApi::applyServerUpdateRequirement(const ApiResult &result)
+{
+    const bool moonlight = result.errorCode == QLatin1String("client_update_required");
+    const bool netbird = result.errorCode == QLatin1String("netbird_update_required");
+    if (!moonlight && !netbird) {
+        return;
+    }
+
+    QString component = netbird ? QStringLiteral("netbird")
+                                : QStringLiteral("moonlight");
+    const QString detailComponent =
+        result.errorDetails.value(QStringLiteral("component")).toString().trimmed();
+    if (detailComponent == QLatin1String("netbird") ||
+            detailComponent == QLatin1String("moonlight")) {
+        component = detailComponent;
+    }
+    const QString minimum =
+        result.errorDetails.value(QStringLiteral("minimum")).toString().trimmed();
+    const QString message = result.message.trimmed();
+
+    const QVariantMap details = result.errorDetails.toVariantMap();
+    const bool changed =
+        !m_serverUpdateRequired ||
+        m_serverUpdateComponent != component ||
+        m_serverUpdateMinimum != minimum ||
+        m_serverUpdateMessage != message ||
+        m_serverUpdateDetails != details;
+    m_serverUpdateRequired = true;
+    m_serverUpdateComponent = component;
+    m_serverUpdateMinimum = minimum;
+    m_serverUpdateMessage = message;
+    m_serverUpdateDetails = details;
+    if (changed) {
+        emit serverUpdateChanged();
+    }
+}
+
+void LegionApi::clearServerUpdateRequirement(const QString &component)
+{
+    if (!m_serverUpdateRequired) {
+        return;
+    }
+    const QString normalized = component.trimmed().toLower();
+    if (!normalized.isEmpty() && normalized != m_serverUpdateComponent) {
+        return;
+    }
+    m_serverUpdateRequired = false;
+    m_serverUpdateComponent.clear();
+    m_serverUpdateMinimum.clear();
+    m_serverUpdateMessage.clear();
+    m_serverUpdateDetails.clear();
+    emit serverUpdateChanged();
 }
 
 QString LegionApi::healthTokenFromJson(const QJsonObject &json)
@@ -780,6 +854,7 @@ void LegionApi::fail(const QString &op, const QString &code, const QString &mess
 void LegionApi::failFromResult(const QString &op, const ApiResult &result,
                                std::function<void()> retry)
 {
+    applyServerUpdateRequirement(result);
     if (m_logoutInProgress) {
         // A sign-out is in progress; the resulting state is no_account, not a
         // terminal-auth or offline gate. Still report the failed operation.
@@ -1431,6 +1506,7 @@ void LegionApi::handleAuthFailure(const QString &op, const ApiResult &result, bo
 {
     const bool deletionDiscovery = m_deletionDiscovery;
     m_deletionDiscovery = false;
+    applyServerUpdateRequirement(result);
 
     if (result.networkError) {
         if (deletionDiscovery) {

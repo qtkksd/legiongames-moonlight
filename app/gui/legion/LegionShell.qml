@@ -7,6 +7,7 @@ import "Notice.js" as Notice
 import "Theme.js" as Theme
 
 import ComputerManager 1.0
+import AutoUpdateChecker 1.0
 
 // Root of the app-first product: startup gate, onboarding, rail shell.
 //
@@ -72,6 +73,34 @@ Item {
     // The shell shows a dedicated re-login/recovery gate instead of the app.
     readonly property bool authExpired: appState === "session_expired"
 
+    // Mandatory update gates. Both a startup/update-policy check and a server
+    // 426 response map to the same non-dismissable blocker screen.
+    readonly property bool autoUpdateCritical: AutoUpdateChecker.criticalUpdateRequired === true
+    readonly property bool serverUpdateBlocked: api ? api.serverUpdateRequired === true : false
+    readonly property bool updateBlocked: autoUpdateCritical || serverUpdateBlocked
+    readonly property string updateComponent: {
+        var serverComponent = serverUpdateBlocked
+                ? String((api && api.serverUpdateComponent) || "moonlight")
+                : ""
+        if (autoUpdateCritical) {
+            var autoComponent = String(AutoUpdateChecker.criticalComponent || "moonlight")
+            if (autoComponent === "moonlight" &&
+                    !AutoUpdateChecker.updateAvailable &&
+                    serverComponent === "netbird") {
+                return "netbird"
+            }
+            return autoComponent
+        }
+        if (serverUpdateBlocked) {
+            return serverComponent.length > 0 ? serverComponent : "moonlight"
+        }
+        return ""
+    }
+    readonly property string serverUpdateMinimum:
+        api && api.serverUpdateMinimum ? String(api.serverUpdateMinimum) : ""
+    readonly property string serverUpdateMessage:
+        api && api.serverUpdateMessage ? String(api.serverUpdateMessage) : ""
+
     // app | onboarding | documents | deletion | startup
     readonly property string mode: {
         if (!Api.available(api)) {
@@ -95,8 +124,11 @@ Item {
         }
     }
 
-    // vault | offline | revoked | deletion | checking
+    // vault | offline | revoked | deletion | update | checking
     readonly property string gateMode: {
+        if (updateBlocked) {
+            return "update"
+        }
         switch (appState) {
         case "vault_unavailable":
             return "vault"
@@ -853,7 +885,11 @@ Item {
     // on this shell root. Restore focus to the topmost screen once the push
     // has settled; only navigation and startup call this.
     function restoreFocus() {
-        if (shell.authExpired) {
+        if (shell.updateBlocked && startupLoader.item &&
+                typeof startupLoader.item.focusFirst === "function") {
+            startupLoader.item.focusFirst()
+        }
+        else if (shell.authExpired) {
             authExpiredPrimary.forceActiveFocus()
         }
         else if (shell.wordsVisible && wordsOverlay.item &&
@@ -892,11 +928,24 @@ Item {
     // ---- lifecycle ------------------------------------------------------
 
     Component.onCompleted: {
+        AutoUpdateChecker.setStreamActive(api ? api.streamActive === true : false)
+        AutoUpdateChecker.start()
         if (mode === "app") {
             primeApp()
         }
         syncWords()
         Qt.callLater(shell.restoreFocus)
+    }
+
+    onUpdateBlockedChanged: {
+        if (updateBlocked) {
+            Qt.callLater(function() {
+                if (startupLoader.item &&
+                        typeof startupLoader.item.activate === "function") {
+                    startupLoader.item.activate()
+                }
+            })
+        }
     }
 
     onModeChanged: {
@@ -927,6 +976,29 @@ Item {
         if (authExpired) {
             Qt.callLater(shell.restoreFocus)
         }
+        if (appState === "signed_in") {
+            // Connectivity may just have returned after an offline start;
+            // re-check so a critical update blocker appears promptly.
+            AutoUpdateChecker.checkForUpdates()
+        }
+    }
+
+    onUpdateComponentChanged: {
+        if (updateBlocked) {
+            Qt.callLater(shell.restoreFocus)
+        }
+    }
+
+    Connections {
+        target: AutoUpdateChecker
+        ignoreUnknownSignals: true
+
+        function onNetbirdUpdateInstalled(version) {
+            if (shell.api &&
+                    typeof shell.api.clearServerUpdateRequirement === "function") {
+                shell.api.clearServerUpdateRequirement("netbird")
+            }
+        }
     }
     onOnboardingStepChanged: syncWords()
 
@@ -949,6 +1021,11 @@ Item {
     Connections {
         target: shell.api
         ignoreUnknownSignals: true
+
+        function onStreamActiveChanged() {
+            AutoUpdateChecker.setStreamActive(
+                shell.api ? shell.api.streamActive === true : false)
+        }
 
         function onResponse(op, data) {
             if (op === "clubs") {
@@ -1229,9 +1306,14 @@ Item {
             if (shell.mode !== "app") {
                 return
             }
+            if (shell.serverUpdateBlocked) {
+                // The mandatory update blocker owns this condition.
+                return
+            }
             if (shell.notifications &&
                     (Notice.isDjangoDown(shell.lastErrorCode) ||
                      shell.lastErrorCode === "client_update_required" ||
+                     shell.lastErrorCode === "netbird_update_required" ||
                      shell.lastErrorCode === "rate_limited")) {
                 shell.notifications.notifyError(
                     shell.lastErrorCode, shell.lastError, "global")
@@ -1331,6 +1413,7 @@ Item {
             if (shell.appState === "signed_in") {
                 shell.reconsentVisible = false
                 shell.recoveryVisible = false
+                AutoUpdateChecker.checkForUpdates()
             }
             else if (shell.appState === "session_expired") {
                 // Terminal auth loss: the lease cannot be stopped with an
@@ -1426,7 +1509,8 @@ Item {
     Row {
         id: appRow
         anchors.fill: parent
-        visible: shell.mode === "app"
+        visible: shell.mode === "app" && !shell.updateBlocked
+        enabled: !shell.updateBlocked
 
         LegionNavRail {
             id: rail
@@ -1538,6 +1622,8 @@ Item {
         id: notificationCenter
         anchors.fill: parent
         shell: shell
+        visible: shell.mode !== "startup" && !shell.updateBlocked &&
+                 (shell.mode === "app" || shell.mode === "onboarding")
         z: 45
         backgroundSource: shell.mode === "app" ? appRow
                          : (shell.mode === "onboarding" ? onboardingLoader
@@ -1553,8 +1639,10 @@ Item {
     Loader {
         id: startupLoader
         anchors.fill: parent
-        active: shell.mode === "startup" && !shell.authExpired
+        active: shell.updateBlocked ||
+                (shell.mode === "startup" && !shell.authExpired)
         visible: active
+        z: shell.updateBlocked ? 80 : 0
         source: "qrc:/gui/legion/StartupGateView.qml"
         onLoaded: {
             item.shell = shell
@@ -1569,7 +1657,7 @@ Item {
     Item {
         id: authExpiredGate
         anchors.fill: parent
-        visible: shell.authExpired
+        visible: shell.authExpired && !shell.updateBlocked
         z: 44
 
         Rectangle {
@@ -1743,6 +1831,10 @@ Item {
     // Escape closes the app-level detail page before falling through to the
     // window (which opens the quit confirmation at the root).
     Keys.onEscapePressed: {
+        if (shell.updateBlocked) {
+            event.accepted = true
+            return
+        }
         if (shell.mode === "documents" || shell.mode === "deletion") {
             // Both are blocking legal/account gates. Escape must not dismiss
             // the only screen that can resolve them.
@@ -1769,7 +1861,7 @@ Item {
     }
 
     Keys.onMenuPressed: {
-        if (shell.mode !== "app") {
+        if (shell.mode !== "app" || shell.updateBlocked) {
             return
         }
         if (shell.focusIsInRail()) {

@@ -64,6 +64,17 @@ class LegionApi : public QObject
     // still authoritative for views; these properties keep bindings simple.
     Q_PROPERTY(QVariantMap gamification READ gamification NOTIFY gamificationChanged)
     Q_PROPERTY(QVariantMap accountSummary READ accountSummary NOTIFY accountSummaryChanged)
+    // True while StreamSegue owns an active stream. Updates must never run
+    // during a stream; the flag returns to false when the stream ends.
+    Q_PROPERTY(bool streamActive READ streamActive NOTIFY streamActiveChanged)
+    // Mandatory update demanded by a server 426 response. Both
+    // client_update_required and netbird_update_required map here so the shell
+    // can show the same non-dismissable blocker as a startup policy check.
+    Q_PROPERTY(bool serverUpdateRequired READ serverUpdateRequired NOTIFY serverUpdateChanged)
+    Q_PROPERTY(QString serverUpdateComponent READ serverUpdateComponent NOTIFY serverUpdateChanged)
+    Q_PROPERTY(QString serverUpdateMinimum READ serverUpdateMinimum NOTIFY serverUpdateChanged)
+    Q_PROPERTY(QString serverUpdateMessage READ serverUpdateMessage NOTIFY serverUpdateChanged)
+    Q_PROPERTY(QVariantMap serverUpdateDetails READ serverUpdateDetails NOTIFY serverUpdateChanged)
 
 public:
     explicit LegionApi(QObject *parent = nullptr);
@@ -92,6 +103,12 @@ public:
     QString purgeAfter() const { return m_purgeAfter; }
     QVariantMap gamification() const { return m_gamification; }
     QVariantMap accountSummary() const { return m_accountSummary; }
+    bool streamActive() const { return m_streamActive; }
+    bool serverUpdateRequired() const { return m_serverUpdateRequired; }
+    QString serverUpdateComponent() const { return m_serverUpdateComponent; }
+    QString serverUpdateMinimum() const { return m_serverUpdateMinimum; }
+    QString serverUpdateMessage() const { return m_serverUpdateMessage; }
+    QVariantMap serverUpdateDetails() const { return m_serverUpdateDetails; }
 
     Q_INVOKABLE void initialize();
 
@@ -141,6 +158,12 @@ public:
     Q_INVOKABLE void reportStreamStarted();
     Q_INVOKABLE void reportFirstFrame();
     Q_INVOKABLE void reportStreamEnded();
+    // Explicit stream lifecycle flag used for update gating even when the
+    // stream has no paid lease (for example a legacy direct launch).
+    Q_INVOKABLE void reportStreamActive(bool active);
+    // Clears a server 426 blocker after the matching component was updated.
+    // An empty component clears any server update blocker.
+    Q_INVOKABLE void clearServerUpdateRequirement(const QString &component = QString());
 
     // Re-emits persisted one-shot connect material (vault-backed). When
     // expectedSessionId is non-empty the material must belong to that lease.
@@ -201,6 +224,8 @@ signals:
     void deletionStateChanged();
     void gamificationChanged();
     void accountSummaryChanged();
+    void streamActiveChanged();
+    void serverUpdateChanged();
     void wordsReady(const QString &handle, const QStringList &words);
     void consentRequired();
     void paymentReturned(const QString &publicId);
@@ -283,6 +308,8 @@ private:
     static int healthNextReportMs(const QJsonObject &json);
 
     void setLeaseId(const QString &leaseId);
+    void setStreamActiveInternal(bool active);
+    void applyServerUpdateRequirement(const ApiResult &result);
     void setConnectPending(bool pending);
     void setDeletionState(const QString &requestedAt, const QString &purgeAfter);
     // Reads deletion timestamps from an error response and enters the
@@ -350,6 +377,12 @@ private:
     bool m_pollRequestInFlight = false;
 
     QString m_leaseId;
+    bool m_streamActive = false;
+    bool m_serverUpdateRequired = false;
+    QString m_serverUpdateComponent;
+    QString m_serverUpdateMinimum;
+    QString m_serverUpdateMessage;
+    QVariantMap m_serverUpdateDetails;
     bool m_connectPending = false;
     bool m_logoutInProgress = false;
     bool m_logoutFinalizing = false;

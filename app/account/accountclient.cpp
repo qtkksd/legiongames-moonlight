@@ -7,6 +7,8 @@
 #include <QCryptographicHash>
 #include <QJsonDocument>
 #include <QJsonValue>
+#include <QMutex>
+#include <QMutexLocker>
 #include <QSslCertificate>
 #include <QSslConfiguration>
 #include <QSslError>
@@ -28,6 +30,9 @@
 namespace {
 
 const char kRefreshTokenVaultKey[] = "tokens.refresh";
+
+QMutex g_netbirdVersionMutex;
+QString g_netbirdVersion;
 
 // The app never carries a web cookie. The storefront is a different surface and
 // the payment page uses its own scoped capability, so a cookie jar here would
@@ -59,6 +64,9 @@ QString defaultMessageForCode(const QString &code)
     }
     if (code == QLatin1String("client_update_required")) {
         return QStringLiteral("Версия приложения устарела. Установите обновление.");
+    }
+    if (code == QLatin1String("netbird_update_required")) {
+        return QStringLiteral("Версия NetBird устарела. Обновите NetBird.");
     }
     if (code == QLatin1String("device_revoked")) {
         return QStringLiteral("Это устройство отключено. Восстановите доступ по коду.");
@@ -241,6 +249,18 @@ QString AccountClient::clientVersion()
     version += QLatin1Char('+');
     version += QString::fromLatin1(LG_BUILD);
     return version;
+}
+
+void AccountClient::setNetbirdVersion(const QString &version)
+{
+    QMutexLocker locker(&g_netbirdVersionMutex);
+    g_netbirdVersion = version.trimmed();
+}
+
+QString AccountClient::netbirdVersion()
+{
+    QMutexLocker locker(&g_netbirdVersionMutex);
+    return g_netbirdVersion;
 }
 
 QByteArray AccountClient::proofPayload(const QByteArray &body, const QString &method,
@@ -561,6 +581,10 @@ void AccountClient::startRequest(const Pending &pending)
                              clientVersion().toUtf8());
     request.setRawHeader("X-Client-Version", clientVersion().toUtf8());
     request.setRawHeader("X-Request-Id", pending.requestId.toUtf8());
+    const QString netbirdVersion = AccountClient::netbirdVersion();
+    if (!netbirdVersion.isEmpty()) {
+        request.setRawHeader("X-Netbird-Version", netbirdVersion.toUtf8());
+    }
 #if QT_VERSION >= QT_VERSION_CHECK(5, 15, 0)
     // SteamLink ships Qt 5.14, where QNetworkRequest has no transfer timeout.
     request.setTransferTimeout(20000);

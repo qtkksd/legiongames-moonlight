@@ -195,6 +195,7 @@ SOURCES += \
     account/recoverykit.cpp \
     account/sessionhealthagent.cpp \
     account/updatemanifest.cpp \
+    account/updatepolicy.cpp \
     account/vault.cpp \
     backend/nvaddress.cpp \
     backend/nvapp.cpp \
@@ -253,6 +254,7 @@ HEADERS += \
     account/recoverykit.h \
     account/sessionhealthagent.h \
     account/updatemanifest.h \
+    account/updatepolicy.h \
     account/vault.h \
     SDL_compat.h \
     backend/nvaddress.h \

@@ -65,10 +65,14 @@ LegionView {
         "/LICENSE"
 
     readonly property bool offline: appState === "offline" || lastErrorCode === "offline"
-    readonly property bool updateRequired: lastErrorCode === "client_update_required"
+    readonly property bool updateRequired: lastErrorCode === "client_update_required" ||
+                                           lastErrorCode === "netbird_update_required" ||
+                                           (api && api.serverUpdateRequired === true)
     readonly property bool updateAvailable: AutoUpdateChecker.updateAvailable
     readonly property string updateVersion: AutoUpdateChecker.updateVersion
     readonly property string updateUrl: AutoUpdateChecker.updateUrl
+    readonly property bool netbirdUpdateAvailable: AutoUpdateChecker.netbirdUpdateAvailable
+    readonly property bool netbirdUpdateRequired: AutoUpdateChecker.netbirdUpdateRequired
     readonly property string netbirdLabel: {
         if (netbirdStatus === "online") {
             return qsTr("NetBird — онлайн")
@@ -93,12 +97,16 @@ LegionView {
 
     function activate() {
         Api.checkNetbirdStatus(api)
+        AutoUpdateChecker.checkForUpdates()
         clearError()
     }
 
     function focusFirst() {
-        if (updateButton.visible) {
+        if (updateButton.visible && updateButton.enabled) {
             updateButton.forceActiveFocus()
+        }
+        else if (netbirdUpdateButton.visible && netbirdUpdateButton.enabled) {
+            netbirdUpdateButton.forceActiveFocus()
         }
         else {
             connectionButton.forceActiveFocus()
@@ -107,6 +115,7 @@ LegionView {
 
     function checkConnection() {
         Api.checkNetbirdStatus(api)
+        AutoUpdateChecker.checkForUpdates()
         Api.retryFailedStep(api)
         if (shell) {
             shell.loadCatalog(false, true)
@@ -143,7 +152,10 @@ LegionView {
                 width: parent.width
                 visible: settings.updateRequired
                 tone: "danger"
-                text: qsTr("Обновите приложение, чтобы продолжить.")
+                text: lastErrorCode === "netbird_update_required" ||
+                      (api && api.serverUpdateComponent === "netbird")
+                      ? qsTr("Обновите NetBird, чтобы продолжить.")
+                      : qsTr("Обновите приложение, чтобы продолжить.")
                 detail: qsTr("Эта версия больше не поддерживается сервером.")
                 canRetry: false
             }
@@ -180,7 +192,7 @@ LegionView {
 
                     Label {
                         Layout.fillWidth: true
-                        text: qsTr("Версия %1, сборка %2")
+                        text: qsTr("Moonlight: версия %1, сборка %2")
                             .arg(SystemProperties.versionString)
                             .arg(SystemProperties.commitString.substring(0, 7))
                         color: Theme.textMuted
@@ -198,9 +210,47 @@ LegionView {
 
                     Label {
                         Layout.fillWidth: true
+                        visible: AutoUpdateChecker.streamActive
+                        text: qsTr("Обновления можно установить только после завершения игры.")
+                        color: Theme.warning
+                        font.pointSize: Theme.fontSmall
+                        wrapMode: Text.Wrap
+                    }
+
+                    Label {
+                        Layout.fillWidth: true
                         visible: !settings.updateAvailable
-                        text: qsTr("Установлена последняя версия или обновлений сейчас нет.")
+                        text: qsTr("Moonlight: установлена последняя версия или обновлений сейчас нет.")
                         color: Theme.textMuted
+                        font.pointSize: Theme.fontSmall
+                        wrapMode: Text.Wrap
+                    }
+
+                    Label {
+                        Layout.fillWidth: true
+                        visible: settings.updateAvailable
+                        text: settings.updateVersion.length > 0
+                              ? qsTr("Moonlight: версия %1 готова к установке.")
+                                    .arg(settings.updateVersion)
+                              : qsTr("Moonlight: новая версия готова к установке.")
+                        color: Theme.textMuted
+                        font.pointSize: Theme.fontBody
+                        wrapMode: Text.Wrap
+                    }
+
+                    Label {
+                        Layout.fillWidth: true
+                        visible: AutoUpdateChecker.moonlightInstalling
+                        text: qsTr("Загрузка и установка Moonlight…")
+                        color: Theme.text
+                        font.pointSize: Theme.fontSmall
+                    }
+
+                    Label {
+                        Layout.fillWidth: true
+                        visible: AutoUpdateChecker.moonlightUpdateError.length > 0
+                        text: AutoUpdateChecker.moonlightUpdateError
+                        color: Theme.warning
                         font.pointSize: Theme.fontSmall
                         wrapMode: Text.Wrap
                     }
@@ -213,10 +263,96 @@ LegionView {
                             id: updateButton
                             kind: "primary"
                             visible: settings.updateAvailable
-                            text: settings.updateVersion.length > 0
-                                  ? qsTr("Скачать обновление %1").arg(settings.updateVersion)
-                                  : qsTr("Скачать обновление")
+                            enabled: !AutoUpdateChecker.streamActive &&
+                                     !AutoUpdateChecker.moonlightInstalling
+                            text: AutoUpdateChecker.moonlightInstalling
+                                  ? qsTr("Установка…")
+                                  : (settings.updateVersion.length > 0
+                                     ? qsTr("Обновить Moonlight %1").arg(settings.updateVersion)
+                                     : qsTr("Обновить Moonlight"))
                             onClicked: AutoUpdateChecker.installUpdate(settings.updateUrl)
+                        }
+
+                        Item { Layout.fillWidth: true }
+                    }
+
+                    Rectangle {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 1
+                        color: Theme.line
+                    }
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: {
+                            var current = String(AutoUpdateChecker.netbirdCurrentVersion || "")
+                            var latest = String(AutoUpdateChecker.netbirdLatestVersion || "")
+                            if (current.length === 0 && latest.length === 0) {
+                                return qsTr("NetBird: версия не определена.")
+                            }
+                            var line = qsTr("NetBird: установлено %1")
+                                    .arg(current.length > 0 ? current : "—")
+                            if (latest.length > 0) {
+                                line += qsTr(", доступно %1").arg(latest)
+                            }
+                            return line + "."
+                        }
+                        color: Theme.textMuted
+                        font.pointSize: Theme.fontBody
+                        wrapMode: Text.Wrap
+                    }
+
+                    Label {
+                        Layout.fillWidth: true
+                        visible: settings.netbirdUpdateAvailable
+                        text: settings.netbirdUpdateRequired
+                              ? qsTr("NetBird: требуется обновление.")
+                              : qsTr("NetBird: доступно обновление.")
+                        color: settings.netbirdUpdateRequired ? Theme.warning : Theme.textMuted
+                        font.pointSize: Theme.fontSmall
+                        wrapMode: Text.Wrap
+                    }
+
+                    Label {
+                        Layout.fillWidth: true
+                        visible: AutoUpdateChecker.netbirdInstalling
+                        text: AutoUpdateChecker.netbirdMessage.length > 0
+                              ? AutoUpdateChecker.netbirdMessage
+                              : qsTr("Установка NetBird…")
+                        color: Theme.text
+                        font.pointSize: Theme.fontSmall
+                        wrapMode: Text.Wrap
+                    }
+
+                    Label {
+                        Layout.fillWidth: true
+                        visible: AutoUpdateChecker.netbirdError.length > 0
+                        text: AutoUpdateChecker.netbirdError
+                        color: Theme.warning
+                        font.pointSize: Theme.fontSmall
+                        wrapMode: Text.Wrap
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: Theme.spaceM
+
+                        LegionButton {
+                            id: netbirdUpdateButton
+                            kind: "primary"
+                            visible: settings.netbirdUpdateAvailable
+                            enabled: !AutoUpdateChecker.streamActive &&
+                                     !AutoUpdateChecker.netbirdInstalling
+                            text: AutoUpdateChecker.netbirdInstalling
+                                  ? qsTr("Установка…")
+                                  : qsTr("Обновить NetBird")
+                            onClicked: AutoUpdateChecker.installNetbirdUpdate()
+                        }
+
+                        LegionButton {
+                            kind: "secondary"
+                            text: qsTr("Проверить обновления")
+                            onClicked: AutoUpdateChecker.checkForUpdates()
                         }
 
                         Item { Layout.fillWidth: true }

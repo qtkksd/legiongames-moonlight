@@ -71,6 +71,21 @@ Item {
         }
     }
 
+    // Stream-active state gates update installs even for a stream without a
+    // paid lease. It is independent from the lease health reporter above.
+    function reportStreamActive(active)
+    {
+        try {
+            if (typeof legionApi !== "undefined" && legionApi &&
+                    typeof legionApi.reportStreamActive === "function") {
+                legionApi.reportStreamActive(active === true)
+            }
+        }
+        catch (error) {
+            console.warn("Cannot report stream state:", error)
+        }
+    }
+
     function reportFirstFrame()
     {
         reportHealthEvent("reportFirstFrame")
@@ -85,6 +100,8 @@ Item {
 
     function detachStream()
     {
+        reportStreamActive(false)
+
         // The stream is over, but the paid lease is not. Keep the session
         // NetBird profile alive so "Играть" can relaunch the desktop stream
         // without a second /connect, and let the user stop the session from
@@ -169,15 +186,22 @@ Item {
 
     function sessionReadyForDeletion()
     {
+        reportStreamActive(false)
         // Garbage collect the Session object since it's pretty heavyweight
         // and keeps other libraries (like SDL_TTF) around until it is deleted.
         session = null
         gc()
     }
 
+    Component.onDestruction: {
+        reportStreamActive(false)
+    }
+
     StackView.onDeactivating: {
         // Show the toolbar again when popped off the stack
         toolBar.visible = true
+
+        reportStreamActive(false)
 
         // Re-enable GUI gamepad usage now
         SdlGamepadKeyNavigation.enable()
@@ -186,6 +210,8 @@ Item {
     StackView.onActivated: {
         // Hide the toolbar before we start loading
         toolBar.visible = false
+
+        reportStreamActive(true)
 
         // Hook up our signals
         session.stageStarting.connect(stageStarting)
