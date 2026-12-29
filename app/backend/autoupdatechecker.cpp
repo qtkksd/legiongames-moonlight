@@ -54,7 +54,11 @@ const int kManifestTimeoutMs = 20000;
 const int kNetbirdStatusTimeoutMs = 10000;
 const int kNetbirdInstallTimeoutMs = 60000;
 const int kNetbirdPollIntervalMs = 1500;
-const int kNetbirdMaxPollAttempts = 60;
+// On Windows the installer cannot replace netbird.exe while any CLI process
+// (including a status poll) has it mapped. Give the headless installer time to
+// finish replacing/restarting before probing the daemon again.
+const int kNetbirdInstallInitialDelayMs = 35000;
+const int kNetbirdMaxPollAttempts = 90;
 const int kRetryMinMs = 5000;
 const int kRetryMaxMs = 30000;
 
@@ -1090,7 +1094,9 @@ void AutoUpdateChecker::startNetbirdInstallPoll()
             runNetbirdStatusCheck(true);
         });
     }
-    m_netbirdPollTimer->start(kNetbirdPollIntervalMs);
+    m_netbirdPollTimer->start(m_netbirdPollAttempts == 0
+                                  ? kNetbirdInstallInitialDelayMs
+                                  : kNetbirdPollIntervalMs);
 }
 
 void AutoUpdateChecker::failNetbirdInstall(const QString &message)
