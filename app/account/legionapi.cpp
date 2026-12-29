@@ -275,9 +275,78 @@ void LegionApi::fail(const QString &op, const QString &code, const QString &mess
     emit failed(op, code, message);
 }
 
+void LegionApi::setStreamActiveInternal(bool active)
+{
+    if (m_streamActive == active) {
+        return;
+    }
+    m_streamActive = active;
+    emit streamActiveChanged();
+}
+
+void LegionApi::reportStreamActive(bool active)
+{
+    setStreamActiveInternal(active);
+}
+
+void LegionApi::applyServerUpdateRequirement(const ApiResult &result)
+{
+    const bool moonlight = result.errorCode == QLatin1String("client_update_required");
+    const bool netbird = result.errorCode == QLatin1String("netbird_update_required");
+    if (!moonlight && !netbird) {
+        return;
+    }
+
+    QString component = netbird ? QStringLiteral("netbird")
+                                : QStringLiteral("moonlight");
+    const QString detailComponent =
+        result.errorDetails.value(QStringLiteral("component")).toString().trimmed();
+    if (detailComponent == QLatin1String("netbird") ||
+            detailComponent == QLatin1String("moonlight")) {
+        component = detailComponent;
+    }
+    const QString minimum =
+        result.errorDetails.value(QStringLiteral("minimum")).toString().trimmed();
+    const QString message = result.message.trimmed();
+
+    const QVariantMap details = result.errorDetails.toVariantMap();
+    const bool changed =
+        !m_serverUpdateRequired ||
+        m_serverUpdateComponent != component ||
+        m_serverUpdateMinimum != minimum ||
+        m_serverUpdateMessage != message ||
+        m_serverUpdateDetails != details;
+    m_serverUpdateRequired = true;
+    m_serverUpdateComponent = component;
+    m_serverUpdateMinimum = minimum;
+    m_serverUpdateMessage = message;
+    m_serverUpdateDetails = details;
+    if (changed) {
+        emit serverUpdateChanged();
+    }
+}
+
+void LegionApi::clearServerUpdateRequirement(const QString &component)
+{
+    if (!m_serverUpdateRequired) {
+        return;
+    }
+    const QString normalized = component.trimmed().toLower();
+    if (!normalized.isEmpty() && normalized != m_serverUpdateComponent) {
+        return;
+    }
+    m_serverUpdateRequired = false;
+    m_serverUpdateComponent.clear();
+    m_serverUpdateMinimum.clear();
+    m_serverUpdateMessage.clear();
+    m_serverUpdateDetails.clear();
+    emit serverUpdateChanged();
+}
+
 void LegionApi::failFromResult(const QString &op, const ApiResult &result,
                                std::function<void()> retry)
 {
+    applyServerUpdateRequirement(result);
     if (result.errorCode == QLatin1String("device_revoked") ||
         result.errorCode == QLatin1String("device_stale")) {
         if (m_client != nullptr) {
@@ -691,6 +760,7 @@ void LegionApi::applyAuthResponse(const QString &op, const ApiResult &result,
 
 void LegionApi::handleAuthFailure(const QString &op, const ApiResult &result, bool silent)
 {
+    applyServerUpdateRequirement(result);
     if (result.networkError) {
         setState(QStringLiteral("offline"));
         if (silent) {

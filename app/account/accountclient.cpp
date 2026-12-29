@@ -6,6 +6,8 @@
 
 #include <QJsonDocument>
 #include <QJsonValue>
+#include <QMutex>
+#include <QMutexLocker>
 #include <QNetworkAccessManager>
 #include <QNetworkCookieJar>
 #include <QNetworkReply>
@@ -23,6 +25,9 @@
 namespace {
 
 const char kRefreshTokenVaultKey[] = "tokens.refresh";
+
+QMutex g_netbirdVersionMutex;
+QString g_netbirdVersion;
 
 // The app never carries a web cookie. The storefront is a different surface and
 // the payment page uses its own scoped capability, so a cookie jar here would
@@ -54,6 +59,9 @@ QString defaultMessageForCode(const QString &code)
     }
     if (code == QLatin1String("client_update_required")) {
         return QStringLiteral("Версия приложения устарела. Установите обновление.");
+    }
+    if (code == QLatin1String("netbird_update_required")) {
+        return QStringLiteral("Версия NetBird устарела. Обновите NetBird.");
     }
     if (code == QLatin1String("device_revoked")) {
         return QStringLiteral("Это устройство отключено. Восстановите доступ по коду.");
@@ -125,12 +133,33 @@ QString AccountClient::apiBaseUrl()
     return QStringLiteral("https://legiongames.ru/app/v1");
 }
 
+QUrl AccountClient::apiUrl(const QString &path)
+{
+    QString suffix = path.trimmed();
+    if (!suffix.startsWith(QLatin1Char('/'))) {
+        suffix.prepend(QLatin1Char('/'));
+    }
+    return QUrl(apiBaseUrl() + suffix);
+}
+
 QString AccountClient::clientVersion()
 {
     QString version = QString::fromLatin1(VERSION_STR);
     version += QLatin1Char('+');
     version += QString::fromLatin1(LG_BUILD);
     return version;
+}
+
+void AccountClient::setNetbirdVersion(const QString &version)
+{
+    QMutexLocker locker(&g_netbirdVersionMutex);
+    g_netbirdVersion = version.trimmed();
+}
+
+QString AccountClient::netbirdVersion()
+{
+    QMutexLocker locker(&g_netbirdVersionMutex);
+    return g_netbirdVersion;
 }
 
 QByteArray AccountClient::proofPayload(const QByteArray &body, const QString &method,
@@ -424,6 +453,10 @@ void AccountClient::startRequest(const Pending &pending)
                              clientVersion().toUtf8());
     request.setRawHeader("X-Client-Version", clientVersion().toUtf8());
     request.setRawHeader("X-Request-Id", pending.requestId.toUtf8());
+    const QString netbirdVersion = AccountClient::netbirdVersion();
+    if (!netbirdVersion.isEmpty()) {
+        request.setRawHeader("X-Netbird-Version", netbirdVersion.toUtf8());
+    }
 #if QT_VERSION >= QT_VERSION_CHECK(5, 15, 0)
     // SteamLink ships Qt 5.14, where QNetworkRequest has no transfer timeout.
     request.setTransferTimeout(20000);
@@ -453,18 +486,13 @@ void AccountClient::startRequest(const Pending &pending)
     m_pending.insert(reply, pending);
 }
 
-void AccountClient::handleReply(QNetworkReply *reply, const Pending &pending)
+ApiResult AccountClient::parseResponse(const QByteArray &payload, int httpStatus,
+                                       bool transportFailure,
+                                       const QString &transportErrorCode)
 {
     ApiResult result;
-
-    const QVariant statusAttribute =
-        reply->attribute(QNetworkRequest::HttpStatusCodeAttribute);
-    result.httpStatus = statusAttribute.toInt();
-    result.requestId = QString::fromUtf8(reply->rawHeader("X-Request-Id"));
-
-    const QByteArray payload = reply->readAll();
-    const bool transportFailure =
-        reply->error() != QNetworkReply::NoError && !statusAttribute.isValid();
+    result.httpStatus = httpStatus;
+    result.networkError = transportFailure;
 
     QJsonParseError parseError;
     const QJsonDocument document = QJsonDocument::fromJson(payload, &parseError);
@@ -472,32 +500,45 @@ void AccountClient::handleReply(QNetworkReply *reply, const Pending &pending)
         result.json = document.object();
     }
 
-    if (result.requestId.isEmpty()) {
-        result.requestId = result.json.value(QStringLiteral("request_id")).toString();
-    }
-
-    result.networkError = transportFailure;
-    result.ok = !transportFailure && result.httpStatus >= 200 && result.httpStatus < 300;
+    result.requestId = result.json.value(QStringLiteral("request_id")).toString();
+    result.ok = !transportFailure && httpStatus >= 200 && httpStatus < 300;
 
     if (!result.ok) {
         const QJsonValue errorValue = result.json.value(QStringLiteral("error"));
         if (errorValue.isObject()) {
-            result.errorCode = errorValue.toObject().value(QStringLiteral("code")).toString();
+            const QJsonObject error = errorValue.toObject();
+            result.errorCode = error.value(QStringLiteral("code")).toString();
+            result.errorDetails = error.value(QStringLiteral("details")).toObject();
         }
         else if (errorValue.isString()) {
             result.errorCode = errorValue.toString();
         }
-        result.message = result.json.value(QStringLiteral("message")).toString();
+
+        // The shared envelope carries `details` at the top level next to
+        // `error`; a nested copy is accepted for older handlers. Top-level keys
+        // win because that is the authoritative envelope.
+        const QJsonValue detailsValue = result.json.value(QStringLiteral("details"));
+        if (detailsValue.isObject()) {
+            const QJsonObject details = detailsValue.toObject();
+            for (auto it = details.constBegin(); it != details.constEnd(); ++it) {
+                result.errorDetails.insert(it.key(), it.value());
+            }
+        }
+
+        const QString serverMessage =
+            result.json.value(QStringLiteral("message")).toString();
+        if (!serverMessage.isEmpty()) {
+            result.message = serverMessage;
+        }
 
         if (result.errorCode.isEmpty()) {
             if (transportFailure) {
-                result.errorCode =
-                    reply->error() == QNetworkReply::OperationCanceledError
-                        ? QStringLiteral("timeout")
-                        : QStringLiteral("network_error");
+                result.errorCode = transportErrorCode.isEmpty()
+                                       ? QStringLiteral("network_error")
+                                       : transportErrorCode;
             }
             else {
-                switch (result.httpStatus) {
+                switch (httpStatus) {
                 case 400:
                     result.errorCode = QStringLiteral("validation_error");
                     break;
@@ -531,6 +572,31 @@ void AccountClient::handleReply(QNetworkReply *reply, const Pending &pending)
         if (result.message.isEmpty()) {
             result.message = defaultMessageForCode(result.errorCode);
         }
+    }
+
+    return result;
+}
+
+void AccountClient::handleReply(QNetworkReply *reply, const Pending &pending)
+{
+    const QVariant statusAttribute =
+        reply->attribute(QNetworkRequest::HttpStatusCodeAttribute);
+    const int httpStatus = statusAttribute.toInt();
+    const QByteArray payload = reply->readAll();
+    const bool transportFailure =
+        reply->error() != QNetworkReply::NoError && !statusAttribute.isValid();
+    const QString transportErrorCode =
+        transportFailure
+            ? (reply->error() == QNetworkReply::OperationCanceledError
+                   ? QStringLiteral("timeout")
+                   : QStringLiteral("network_error"))
+            : QString();
+
+    ApiResult result = parseResponse(payload, httpStatus, transportFailure,
+                                     transportErrorCode);
+    result.requestId = QString::fromUtf8(reply->rawHeader("X-Request-Id"));
+    if (result.requestId.isEmpty()) {
+        result.requestId = result.json.value(QStringLiteral("request_id")).toString();
     }
 
     reply->deleteLater();

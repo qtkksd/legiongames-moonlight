@@ -2,6 +2,8 @@ import QtQuick 2.9
 import QtQuick.Controls 2.2
 import QtQuick.Layouts 1.3
 
+import AutoUpdateChecker 1.0
+
 import "Api.js" as Api
 import "Theme.js" as Theme
 
@@ -41,6 +43,34 @@ Item {
         }
     }
 
+    // Mandatory update gates. Both a startup/update-policy check and a server
+    // 426 response map to the same non-dismissable blocker screen.
+    readonly property bool autoUpdateCritical: AutoUpdateChecker.criticalUpdateRequired === true
+    readonly property bool serverUpdateBlocked: api ? api.serverUpdateRequired === true : false
+    readonly property bool updateBlocked: autoUpdateCritical || serverUpdateBlocked
+    readonly property string updateComponent: {
+        var serverComponent = serverUpdateBlocked
+                ? String((api && api.serverUpdateComponent) || "moonlight")
+                : ""
+        if (autoUpdateCritical) {
+            var autoComponent = String(AutoUpdateChecker.criticalComponent || "moonlight")
+            if (autoComponent === "moonlight" &&
+                    !AutoUpdateChecker.updateAvailable &&
+                    serverComponent === "netbird") {
+                return "netbird"
+            }
+            return autoComponent
+        }
+        if (serverUpdateBlocked) {
+            return serverComponent.length > 0 ? serverComponent : "moonlight"
+        }
+        return ""
+    }
+    readonly property string serverUpdateMinimum:
+        api && api.serverUpdateMinimum ? String(api.serverUpdateMinimum) : ""
+    readonly property string serverUpdateMessage:
+        api && api.serverUpdateMessage ? String(api.serverUpdateMessage) : ""
+
     // app | onboarding | startup
     readonly property string mode: {
         if (!Api.available(api)) {
@@ -58,8 +88,11 @@ Item {
         }
     }
 
-    // vault | offline | revoked | deletion | checking
+    // vault | offline | revoked | deletion | update | checking
     readonly property string gateMode: {
+        if (updateBlocked) {
+            return "update"
+        }
         switch (appState) {
         case "vault_unavailable":
             return "vault"
@@ -269,7 +302,11 @@ Item {
     // on this shell root. Restore focus to the topmost screen once the push
     // has settled; only navigation and startup call this.
     function restoreFocus() {
-        if (shell.wordsVisible && wordsOverlay.item &&
+        if (shell.updateBlocked && startupLoader.item &&
+                typeof startupLoader.item.focusFirst === "function") {
+            startupLoader.item.focusFirst()
+        }
+        else if (shell.wordsVisible && wordsOverlay.item &&
                 typeof wordsOverlay.item.focusFirst === "function") {
             wordsOverlay.item.focusFirst()
         }
@@ -297,11 +334,24 @@ Item {
     // ---- lifecycle ------------------------------------------------------
 
     Component.onCompleted: {
+        AutoUpdateChecker.setStreamActive(api ? api.streamActive === true : false)
+        AutoUpdateChecker.start()
         if (mode === "app") {
             primeApp()
         }
         syncWords()
         Qt.callLater(shell.restoreFocus)
+    }
+
+    onUpdateBlockedChanged: {
+        if (updateBlocked) {
+            Qt.callLater(function() {
+                if (startupLoader.item &&
+                        typeof startupLoader.item.activate === "function") {
+                    startupLoader.item.activate()
+                }
+            })
+        }
     }
 
     onModeChanged: {
@@ -319,11 +369,39 @@ Item {
         }
     }
 
-    onAppStateChanged: syncWords()
+    onAppStateChanged: {
+        syncWords()
+        if (appState === "signed_in") {
+            AutoUpdateChecker.checkForUpdates()
+        }
+    }
+
+    onUpdateComponentChanged: {
+        if (updateBlocked) {
+            Qt.callLater(shell.restoreFocus)
+        }
+    }
+
+    Connections {
+        target: AutoUpdateChecker
+        ignoreUnknownSignals: true
+
+        function onNetbirdUpdateInstalled(version) {
+            if (shell.api &&
+                    typeof shell.api.clearServerUpdateRequirement === "function") {
+                shell.api.clearServerUpdateRequirement("netbird")
+            }
+        }
+    }
 
     Connections {
         target: shell.api
         ignoreUnknownSignals: true
+
+        function onStreamActiveChanged() {
+            AutoUpdateChecker.setStreamActive(
+                shell.api ? shell.api.streamActive === true : false)
+        }
 
         function onResponse(op, data) {
             if (op === "clubs") {
@@ -391,6 +469,7 @@ Item {
             if (shell.appState === "signed_in") {
                 shell.reconsentVisible = false
                 shell.recoveryVisible = false
+                AutoUpdateChecker.checkForUpdates()
             }
         }
     }
@@ -420,7 +499,8 @@ Item {
     Row {
         id: appRow
         anchors.fill: parent
-        visible: shell.mode === "app"
+        visible: shell.mode === "app" && !shell.updateBlocked
+        enabled: !shell.updateBlocked
 
         LegionNavRail {
             id: rail
@@ -467,8 +547,11 @@ Item {
 
                     ErrorBanner {
                         width: parent.width
-                        visible: shell.lastErrorCode === "client_update_required"
-                        text: qsTr("Обновите приложение, чтобы продолжить.")
+                        visible: shell.lastErrorCode === "client_update_required" ||
+                                 shell.lastErrorCode === "netbird_update_required"
+                        text: shell.lastErrorCode === "netbird_update_required"
+                              ? qsTr("Обновите NetBird, чтобы продолжить.")
+                              : qsTr("Обновите приложение, чтобы продолжить.")
                         detail: qsTr("Текущая версия больше не поддерживается сервером.")
                         canRetry: false
                     }
@@ -511,8 +594,9 @@ Item {
     Loader {
         id: startupLoader
         anchors.fill: parent
-        active: shell.mode === "startup"
+        active: shell.updateBlocked || shell.mode === "startup"
         visible: active
+        z: shell.updateBlocked ? 80 : 0
         source: "qrc:/gui/legion/StartupGateView.qml"
         onLoaded: {
             item.shell = shell
@@ -580,6 +664,10 @@ Item {
     // Escape closes the app-level detail page before falling through to the
     // window (which opens the quit confirmation at the root).
     Keys.onEscapePressed: {
+        if (shell.updateBlocked) {
+            event.accepted = true
+            return
+        }
         if (shell.wordsVisible) {
             event.accepted = true
             return
@@ -600,7 +688,7 @@ Item {
     }
 
     Keys.onMenuPressed: {
-        if (shell.mode !== "app") {
+        if (shell.mode !== "app" || shell.updateBlocked) {
             return
         }
         if (shell.focusIsInRail()) {

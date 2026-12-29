@@ -15,6 +15,21 @@ Item {
     property bool isResume : false
     property bool quitAfter : false
 
+    // Stream-active state gates update installs even for a stream without a
+    // paid lease. It is independent from the lease health reporter.
+    function reportStreamActive(active)
+    {
+        try {
+            if (typeof legionApi !== "undefined" && legionApi &&
+                    typeof legionApi.reportStreamActive === "function") {
+                legionApi.reportStreamActive(active === true)
+            }
+        }
+        catch (error) {
+            console.warn("Cannot report stream state:", error)
+        }
+    }
+
     function stageStarting(stage)
     {
         // Update the spinner text
@@ -52,6 +67,8 @@ Item {
 
     function quitStarting()
     {
+        reportStreamActive(false)
+
         // Avoid the push transition animation
         var component = Qt.createComponent("QuitSegue.qml")
         stackView.replace(stackView.currentItem, component.createObject(stackView, {"appName": appName}), StackView.Immediate)
@@ -62,6 +79,8 @@ Item {
 
     function sessionFinished(portTestResult)
     {
+        reportStreamActive(false)
+
         if (portTestResult !== 0 && portTestResult !== -1 && streamSegueErrorDialog.text) {
             streamSegueErrorDialog.text += "\n\n" + qsTr("This PC's Internet connection is blocking Moonlight. Streaming over the Internet may not work while connected to this network.")
         }
@@ -95,15 +114,22 @@ Item {
 
     function sessionReadyForDeletion()
     {
+        reportStreamActive(false)
         // Garbage collect the Session object since it's pretty heavyweight
         // and keeps other libraries (like SDL_TTF) around until it is deleted.
         session = null
         gc()
     }
 
+    Component.onDestruction: {
+        reportStreamActive(false)
+    }
+
     StackView.onDeactivating: {
         // Show the toolbar again when popped off the stack
         toolBar.visible = true
+
+        reportStreamActive(false)
 
         // Re-enable GUI gamepad usage now
         SdlGamepadKeyNavigation.enable()
@@ -112,6 +138,8 @@ Item {
     StackView.onActivated: {
         // Hide the toolbar before we start loading
         toolBar.visible = false
+
+        reportStreamActive(true)
 
         // Hook up our signals
         session.stageStarting.connect(stageStarting)

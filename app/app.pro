@@ -191,6 +191,7 @@ SOURCES += \
     account/legionapi.cpp \
     account/recoverykit.cpp \
     account/updatemanifest.cpp \
+    account/updatepolicy.cpp \
     account/vault.cpp \
     backend/nvaddress.cpp \
     backend/nvapp.cpp \
@@ -244,6 +245,7 @@ HEADERS += \
     account/legionapi.h \
     account/recoverykit.h \
     account/updatemanifest.h \
+    account/updatepolicy.h \
     account/vault.h \
     SDL_compat.h \
     backend/nvaddress.h \

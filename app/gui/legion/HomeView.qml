@@ -2,6 +2,8 @@ import QtQuick 2.9
 import QtQuick.Controls 2.2
 import QtQuick.Layouts 1.3
 
+import AutoUpdateChecker 1.0
+
 import "Api.js" as Api
 import "Theme.js" as Theme
 import ".."
@@ -107,6 +109,138 @@ LegionView {
             id: body
             width: parent.width
             spacing: Theme.spaceL
+
+            // ---- update notice ------------------------------------------
+            NeonFrame {
+                width: parent.width
+                visible: AutoUpdateChecker.updateAvailable ||
+                         AutoUpdateChecker.netbirdUpdateAvailable
+                height: updateNotice.implicitHeight + Theme.spaceXl * 2
+                highlighted: true
+                flicker: true
+
+                ColumnLayout {
+                    id: updateNotice
+                    anchors.fill: parent
+                    anchors.margins: Theme.spaceXl
+                    spacing: Theme.spaceS
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("Доступны обновления")
+                        color: Theme.text
+                        font.pointSize: Theme.fontTitle
+                        font.bold: true
+                    }
+
+                    Label {
+                        Layout.fillWidth: true
+                        visible: AutoUpdateChecker.streamActive
+                        text: qsTr("Обновления можно установить только после завершения игры.")
+                        color: Theme.warning
+                        font.pointSize: Theme.fontSmall
+                        wrapMode: Text.Wrap
+                    }
+
+                    Label {
+                        Layout.fillWidth: true
+                        visible: AutoUpdateChecker.updateAvailable
+                        text: AutoUpdateChecker.updateVersion.length > 0
+                              ? qsTr("Moonlight: версия %1 уже готова к установке.")
+                                    .arg(AutoUpdateChecker.updateVersion)
+                              : qsTr("Moonlight: новая версия уже готова к установке.")
+                        color: Theme.textMuted
+                        font.pointSize: Theme.fontBody
+                        wrapMode: Text.Wrap
+                    }
+
+                    Label {
+                        Layout.fillWidth: true
+                        visible: AutoUpdateChecker.updateAvailable &&
+                                 AutoUpdateChecker.moonlightInstalling
+                        text: qsTr("Загрузка и установка Moonlight…")
+                        color: Theme.text
+                        font.pointSize: Theme.fontSmall
+                    }
+
+                    Label {
+                        Layout.fillWidth: true
+                        visible: AutoUpdateChecker.updateAvailable &&
+                                 AutoUpdateChecker.moonlightUpdateError.length > 0
+                        text: AutoUpdateChecker.moonlightUpdateError
+                        color: Theme.warning
+                        font.pointSize: Theme.fontSmall
+                        wrapMode: Text.Wrap
+                    }
+
+                    LegionButton {
+                        kind: "primary"
+                        visible: AutoUpdateChecker.updateAvailable
+                        enabled: !AutoUpdateChecker.streamActive &&
+                                 !AutoUpdateChecker.moonlightInstalling
+                        text: AutoUpdateChecker.moonlightInstalling
+                              ? qsTr("Установка…")
+                              : (AutoUpdateChecker.updateVersion.length > 0
+                                 ? qsTr("Обновить Moonlight %1")
+                                       .arg(AutoUpdateChecker.updateVersion)
+                                 : qsTr("Обновить Moonlight"))
+                        onClicked: AutoUpdateChecker.installUpdate(AutoUpdateChecker.updateUrl)
+                    }
+
+                    Label {
+                        Layout.fillWidth: true
+                        visible: AutoUpdateChecker.netbirdUpdateAvailable
+                        text: {
+                            var current = String(AutoUpdateChecker.netbirdCurrentVersion || "—")
+                            var latest = String(AutoUpdateChecker.netbirdLatestVersion || "")
+                            var line = latest.length > 0
+                                    ? qsTr("NetBird: установлено %1, доступно %2.")
+                                          .arg(current).arg(latest)
+                                    : qsTr("NetBird: установлено %1.").arg(current)
+                            if (AutoUpdateChecker.netbirdUpdateRequired) {
+                                line = qsTr("Требуется обновление NetBird. ") + line
+                            }
+                            return line
+                        }
+                        color: Theme.textMuted
+                        font.pointSize: Theme.fontBody
+                        wrapMode: Text.Wrap
+                    }
+
+                    Label {
+                        Layout.fillWidth: true
+                        visible: AutoUpdateChecker.netbirdUpdateAvailable &&
+                                 AutoUpdateChecker.netbirdInstalling
+                        text: AutoUpdateChecker.netbirdMessage.length > 0
+                              ? AutoUpdateChecker.netbirdMessage
+                              : qsTr("Установка NetBird…")
+                        color: Theme.text
+                        font.pointSize: Theme.fontSmall
+                        wrapMode: Text.Wrap
+                    }
+
+                    Label {
+                        Layout.fillWidth: true
+                        visible: AutoUpdateChecker.netbirdUpdateAvailable &&
+                                 AutoUpdateChecker.netbirdError.length > 0
+                        text: AutoUpdateChecker.netbirdError
+                        color: Theme.warning
+                        font.pointSize: Theme.fontSmall
+                        wrapMode: Text.Wrap
+                    }
+
+                    LegionButton {
+                        kind: "primary"
+                        visible: AutoUpdateChecker.netbirdUpdateAvailable
+                        enabled: !AutoUpdateChecker.streamActive &&
+                                 !AutoUpdateChecker.netbirdInstalling
+                        text: AutoUpdateChecker.netbirdInstalling
+                              ? qsTr("Установка…")
+                              : qsTr("Обновить NetBird")
+                        onClicked: AutoUpdateChecker.installNetbirdUpdate()
+                    }
+                }
+            }
 
             // ---- primary panel ------------------------------------------
             NeonFrame {

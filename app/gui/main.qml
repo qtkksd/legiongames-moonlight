@@ -22,6 +22,17 @@ ApplicationWindow {
     // a retranslate() because AppView breaks for some reason.
     property bool clearOnBack: false
 
+    Connections {
+        target: (typeof legionApi !== "undefined") ? legionApi : null
+        ignoreUnknownSignals: true
+
+        function onStreamActiveChanged() {
+            AutoUpdateChecker.setStreamActive(
+                (typeof legionApi !== "undefined" && legionApi)
+                ? legionApi.streamActive === true : false)
+        }
+    }
+
     id: window
     width: 1280
     height: 720
@@ -396,6 +407,7 @@ ApplicationWindow {
 
             NavigableToolButton {
                 property string browserUrl: ""
+                property bool updateWasVisible: false
 
                 id: updateButton
 
@@ -408,22 +420,47 @@ ApplicationWindow {
                 // Invisible until we get a callback notifying us that
                 // an update is available
                 visible: false
+                enabled: !AutoUpdateChecker.streamActive
 
                 onClicked: {
                     updateDialog.open()
                 }
 
-                function updateAvailable(version, url)
+                function syncUpdateState()
                 {
-                    ToolTip.text = qsTr("Update available for Moonlight: Version %1").arg(version)
-                    updateButton.browserUrl = url
-                    updateButton.visible = true
-                    updateDialog.open()
+                    var nowVisible = AutoUpdateChecker.updateAvailable ||
+                                     AutoUpdateChecker.netbirdUpdateAvailable
+                    updateButton.visible = nowVisible
+                    updateButton.browserUrl = AutoUpdateChecker.updateUrl
+                    if (nowVisible) {
+                        var parts = []
+                        if (AutoUpdateChecker.updateAvailable) {
+                            parts.push(qsTr("Moonlight: Version %1")
+                                       .arg(AutoUpdateChecker.updateVersion))
+                        }
+                        if (AutoUpdateChecker.netbirdUpdateAvailable) {
+                            var netbirdVersion = String(
+                                AutoUpdateChecker.netbirdLatestVersion || "")
+                            parts.push(netbirdVersion.length > 0
+                                       ? qsTr("NetBird: Version %1").arg(netbirdVersion)
+                                       : qsTr("NetBird"))
+                        }
+                        ToolTip.text = qsTr("Update available — ") + parts.join(", ")
+                    }
+                    else {
+                        ToolTip.text = ""
+                    }
+                    if (nowVisible && !updateButton.updateWasVisible) {
+                        updateDialog.open()
+                    }
+                    updateButton.updateWasVisible = nowVisible
                 }
 
                 Component.onCompleted: {
-                    AutoUpdateChecker.onUpdateAvailable.connect(updateAvailable)
+                    AutoUpdateChecker.onUpdateAvailable.connect(syncUpdateState)
+                    AutoUpdateChecker.updateStateChanged.connect(syncUpdateState)
                     AutoUpdateChecker.start()
+                    syncUpdateState()
                 }
 
                 Keys.onDownPressed: {
@@ -513,9 +550,31 @@ ApplicationWindow {
     NavigableMessageDialog {
         id: updateDialog
         standardButtons: Dialog.Yes | Dialog.No
-        text: qsTr("Доступно обновление Moonlight. Установить сейчас?")
+        text: {
+            var parts = []
+            if (AutoUpdateChecker.updateAvailable) {
+                parts.push(AutoUpdateChecker.updateVersion.length > 0
+                           ? qsTr("Moonlight %1").arg(AutoUpdateChecker.updateVersion)
+                           : qsTr("Moonlight"))
+            }
+            if (AutoUpdateChecker.netbirdUpdateAvailable) {
+                parts.push(AutoUpdateChecker.netbirdLatestVersion.length > 0
+                           ? qsTr("NetBird %1").arg(AutoUpdateChecker.netbirdLatestVersion)
+                           : qsTr("NetBird"))
+            }
+            if (parts.length > 0) {
+                return qsTr("Доступно обновление: %1. Установить сейчас?")
+                        .arg(parts.join(", "))
+            }
+            return qsTr("Доступно обновление. Установить сейчас?")
+        }
         onAccepted: {
-            AutoUpdateChecker.installUpdate(updateButton.browserUrl)
+            if (AutoUpdateChecker.updateAvailable) {
+                AutoUpdateChecker.installUpdate(updateButton.browserUrl)
+            }
+            else if (AutoUpdateChecker.netbirdUpdateAvailable) {
+                AutoUpdateChecker.installNetbirdUpdate()
+            }
         }
     }
 

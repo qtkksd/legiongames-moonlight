@@ -32,6 +32,7 @@ SOURCES += \
     ../app/account/deeplink.cpp \
     ../app/account/devicekey.cpp \
     ../app/account/updatemanifest.cpp \
+    ../app/account/updatepolicy.cpp \
     ../app/account/vault.cpp
 
 HEADERS += \
@@ -43,6 +44,7 @@ HEADERS += \
     ../app/account/deeplink.h \
     ../app/account/devicekey.h \
     ../app/account/updatemanifest.h \
+    ../app/account/updatepolicy.h \
     ../app/account/vault.h \
     ../app/SDL_compat.h \
     ../app/utils.h

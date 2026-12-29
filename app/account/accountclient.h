@@ -7,6 +7,7 @@
 #include <QList>
 #include <QObject>
 #include <QString>
+#include <QUrl>
 
 #include <functional>
 
@@ -20,6 +21,7 @@ struct ApiResult
     bool ok = false;
     int httpStatus = 0;
     QJsonObject json;
+    QJsonObject errorDetails;
     QString errorCode;
     QString message;
     QString requestId;
@@ -48,11 +50,29 @@ public:
     static QString apiBaseUrl();
     static QString clientVersion();
 
+    // Absolute URL for a path below the account API base (which already ends
+    // in /app/v1), e.g. apiUrl("/updates").
+    static QUrl apiUrl(const QString &path);
+
+    // Latest known installed NetBird version. Sent as X-Netbird-Version on
+    // requests so the server can enforce its minimum NetBird version. The
+    // value is cached statically and never blocks or alters the device proof.
+    static void setNetbirdVersion(const QString &version);
+    static QString netbirdVersion();
+
     static QByteArray proofPayload(const QByteArray &body, const QString &method,
                                    const QString &path, qint64 iat, qint64 exp,
                                    const QByteArray &jtiBase64Url);
     static QByteArray buildProof(DeviceKey *key, const QByteArray &body, const QString &method,
                                  const QString &path, QString *errorCode);
+
+    // Parses an app API response body into ApiResult. Exposed so response
+    // parsing (error envelope and `details`) has a direct unit test without a
+    // network. `transportErrorCode` is used only when no server error code is
+    // present and `transportFailure` is true.
+    static ApiResult parseResponse(const QByteArray &payload, int httpStatus,
+                                   bool transportFailure = false,
+                                   const QString &transportErrorCode = QString());
 
     void setDeviceKey(DeviceKey *key);
     DeviceKey *deviceKey() const { return m_deviceKey; }

@@ -40,6 +40,17 @@ class LegionApi : public QObject
     Q_PROPERTY(QVariantList legalDocuments READ legalDocuments NOTIFY legalDocumentsChanged)
     Q_PROPERTY(QString ageNotice READ ageNotice NOTIFY legalDocumentsChanged)
     Q_PROPERTY(QString installPath READ installPath CONSTANT)
+    // True while StreamSegue owns an active stream. Updates must never run
+    // during a stream; the flag returns to false when the stream ends.
+    Q_PROPERTY(bool streamActive READ streamActive NOTIFY streamActiveChanged)
+    // Mandatory update demanded by a server 426 response. Both
+    // client_update_required and netbird_update_required map here so the shell
+    // can show the same non-dismissable blocker as a startup policy check.
+    Q_PROPERTY(bool serverUpdateRequired READ serverUpdateRequired NOTIFY serverUpdateChanged)
+    Q_PROPERTY(QString serverUpdateComponent READ serverUpdateComponent NOTIFY serverUpdateChanged)
+    Q_PROPERTY(QString serverUpdateMinimum READ serverUpdateMinimum NOTIFY serverUpdateChanged)
+    Q_PROPERTY(QString serverUpdateMessage READ serverUpdateMessage NOTIFY serverUpdateChanged)
+    Q_PROPERTY(QVariantMap serverUpdateDetails READ serverUpdateDetails NOTIFY serverUpdateChanged)
 
 public:
     explicit LegionApi(QObject *parent = nullptr);
@@ -58,6 +69,12 @@ public:
     QVariantList legalDocuments() const { return m_legalDocuments; }
     QString ageNotice() const { return m_ageNotice; }
     QString installPath() const;
+    bool streamActive() const { return m_streamActive; }
+    bool serverUpdateRequired() const { return m_serverUpdateRequired; }
+    QString serverUpdateComponent() const { return m_serverUpdateComponent; }
+    QString serverUpdateMinimum() const { return m_serverUpdateMinimum; }
+    QString serverUpdateMessage() const { return m_serverUpdateMessage; }
+    QVariantMap serverUpdateDetails() const { return m_serverUpdateDetails; }
 
     Q_INVOKABLE void initialize();
 
@@ -99,6 +116,12 @@ public:
     Q_INVOKABLE void openExternal(const QString &url);
     Q_INVOKABLE void openLogFolder();
     Q_INVOKABLE void retryFailedStep();
+    // Explicit stream lifecycle flag used for update gating even when the
+    // stream has no paid lease (for example a legacy direct launch).
+    Q_INVOKABLE void reportStreamActive(bool active);
+    // Clears a server 426 blocker after the matching component was updated.
+    // An empty component clears any server update blocker.
+    Q_INVOKABLE void clearServerUpdateRequirement(const QString &component = QString());
 
     // Called by main.cpp when a legiongames://payment/<uuid> launch or a
     // forwarded second-instance URL arrives. Only triggers a poll; the deep
@@ -120,6 +143,8 @@ signals:
     void paymentReturned(const QString &publicId);
     void response(const QString &op, const QVariantMap &data);
     void failed(const QString &op, const QString &code, const QString &message);
+    void streamActiveChanged();
+    void serverUpdateChanged();
 
     // Additive: lets the words screen require an explicit acknowledgement when
     // the recovery kit landed in a cloud-synced Documents folder.
@@ -135,6 +160,8 @@ private:
     void setState(const QString &state);
     void setBusy(bool busy);
     void clearError();
+    void setStreamActiveInternal(bool active);
+    void applyServerUpdateRequirement(const ApiResult &result);
     void fail(const QString &op, const QString &code, const QString &message,
               std::function<void()> retry = nullptr);
     void failFromResult(const QString &op, const ApiResult &result,
@@ -209,6 +236,13 @@ private:
 
     QString m_pollPublicId;
     int m_pollCount = 0;
+
+    bool m_streamActive = false;
+    bool m_serverUpdateRequired = false;
+    QString m_serverUpdateComponent;
+    QString m_serverUpdateMinimum;
+    QString m_serverUpdateMessage;
+    QVariantMap m_serverUpdateDetails;
 
     std::function<void()> m_retry;
 };
