@@ -1,0 +1,157 @@
+pipeline {
+  agent none
+  options { timestamps(); disableConcurrentBuilds() }
+  parameters {
+    choice(name: 'SOURCE_CHANNEL', choices: ['stg', 'prod'],
+           description: 'stg promotes a staged version to production stable; prod re-validates an existing production version and makes it latest')
+    string(name: 'VERSION', defaultValue: '',
+           description: 'Version to promote (without leading v); default is the source channel current latest')
+    string(name: 'MIN_SUPPORTED_BUILD', defaultValue: '',
+           description: 'Optional min_supported_build override for staging -> stable promotion (default: inherit source)')
+    booleanParam(name: 'DRY_RUN', defaultValue: false,
+                 description: 'Validate and print the promotion plan without signing or touching /pkgs')
+  }
+  stages {
+    stage('Validate promotion source') {
+      agent { label 'controller' }
+      steps {
+        checkout scm
+        script {
+          env.PROMOTE_SOURCE_CHANNEL = (params.SOURCE_CHANNEL ?: 'stg').toString().trim().toLowerCase()
+          if (!(env.PROMOTE_SOURCE_CHANNEL in ['stg', 'prod'])) {
+            error("SOURCE_CHANNEL must be stg or prod")
+          }
+          env.PROMOTE_VERSION_PARAM = (params.VERSION ?: '').toString().trim()
+          env.PROMOTE_MIN_PARAM = (params.MIN_SUPPORTED_BUILD ?: '').toString().trim()
+          if (env.PROMOTE_MIN_PARAM && !(env.PROMOTE_MIN_PARAM ==~ /^[0-9]+$/)) {
+            error("MIN_SUPPORTED_BUILD must be a non-negative integer")
+          }
+          env.DRY_RUN_FLAG = params.DRY_RUN ? 'true' : 'false'
+          env.PROMOTE_APPROVED = 'false'
+        }
+        sh '''#!/bin/bash
+set -euo pipefail
+umask 077
+META="${WORKSPACE}/promote.properties"
+rm -f "$META"
+rm -rf "${WORKSPACE}/promote-prepared"
+ARGS=(
+  --pkgs-root /pkgs/moonlight
+  --source-channel "${PROMOTE_SOURCE_CHANNEL}"
+  --version "${PROMOTE_VERSION_PARAM}"
+  --output-dir "${WORKSPACE}/promote-prepared"
+  --metadata "$META"
+)
+if [ -n "${PROMOTE_MIN_PARAM}" ]; then
+  ARGS+=(--min-supported-build "${PROMOTE_MIN_PARAM}")
+fi
+python3 scripts/prepare-promoted-manifest.py "${ARGS[@]}"
+
+get_prop() {
+  grep -m1 "^$1=" "$META" | cut -d= -f2- || true
+}
+SOURCE_CHANNEL=$(get_prop PROMOTE_SOURCE_CHANNEL)
+SOURCE_DIR=$(get_prop PROMOTE_SOURCE_DIR)
+SOURCE_MANIFEST=$(get_prop PROMOTE_SOURCE_MANIFEST)
+VERSION=$(get_prop PROMOTE_VERSION)
+if [ "$SOURCE_CHANNEL" = "stg" ]; then
+  SOURCE_MANIFEST_CHANNEL="staging"
+else
+  SOURCE_MANIFEST_CHANNEL="stable"
+fi
+
+SECRETS=$(mktemp -d "${WORKSPACE}/.verifykeys.XXXXXX")
+cleanup_keys() { rm -rf "$SECRETS"; }
+trap cleanup_keys EXIT
+chmod 700 "$SECRETS"
+fetch_key() {
+  local field="$1"
+  local out="$2"
+  if [ "$SOURCE_CHANNEL" = "stg" ]; then
+    OPENBAO_MOUNT_POINT=stg bao-get moonlight "$field" > "$out"
+  else
+    bao-get moonlight "$field" > "$out"
+  fi
+  chmod 600 "$out"
+  if [ ! -s "$out" ]; then
+    echo "ERROR: OpenBao field ${field} is empty or unavailable" >&2
+    exit 1
+  fi
+}
+fetch_key ED25519_PRIVATE_KEY "${SECRETS}/ed25519.pem"
+fetch_key RSA_PSS_PRIVATE_KEY "${SECRETS}/rsa.pem"
+
+python3 scripts/validate-update-manifest.py \
+  --input "${SOURCE_MANIFEST}" \
+  --expect-channel "${SOURCE_MANIFEST_CHANNEL}" \
+  --expect-version "${VERSION}" \
+  --asset-root "${SOURCE_DIR}" \
+  --ed25519-key "${SECRETS}/ed25519.pem" \
+  --rsa-key "${SECRETS}/rsa.pem"
+
+rm -rf "$SECRETS"
+trap - EXIT
+'''
+        script {
+          def meta = readProperties file: 'promote.properties'
+          env.PROMOTE_ACTION = meta.PROMOTE_ACTION
+          env.PROMOTE_VERSION = meta.PROMOTE_VERSION
+          env.PROMOTE_RELEASE_DIR = meta.PROMOTE_RELEASE_DIR
+          env.PROMOTE_TARGET_DIR = meta.PROMOTE_TARGET_DIR
+          env.PROMOTE_BUILD = meta.PROMOTE_BUILD
+          env.PROMOTE_COMMIT = meta.PROMOTE_COMMIT
+          env.PROMOTE_COMMIT_FULL = meta.PROMOTE_COMMIT_FULL
+          env.PROMOTE_MIN_SUPPORTED_BUILD = meta.PROMOTE_MIN_SUPPORTED_BUILD
+          currentBuild.description = "promote ${meta.PROMOTE_SOURCE_CHANNEL} ${meta.PROMOTE_VERSION} -> stable"
+          echo "Promotion plan source=${meta.PROMOTE_SOURCE_CHANNEL} version=${meta.PROMOTE_VERSION} build=${meta.PROMOTE_BUILD} commit=${meta.PROMOTE_COMMIT_FULL} action=${meta.PROMOTE_ACTION} target=${meta.PROMOTE_TARGET_DIR}"
+        }
+      }
+    }
+
+    stage('Approve promotion') {
+      agent { label 'controller' }
+      when {
+        expression { env.DRY_RUN_FLAG != 'true' }
+      }
+      steps {
+        script {
+          def message = """Promote Moonlight release to PRODUCTION stable?
+
+Source channel: ${env.PROMOTE_SOURCE_CHANNEL}
+Version: ${env.PROMOTE_VERSION}
+Build: ${env.PROMOTE_BUILD}
+Commit: ${env.PROMOTE_COMMIT_FULL}
+Action: ${env.PROMOTE_ACTION}
+Target: ${env.PROMOTE_TARGET_DIR}
+min_supported_build: ${env.PROMOTE_MIN_SUPPORTED_BUILD}
+
+Production manifests are signed with OpenBao prod keys (moonlight) and
+/moonlight/latest is updated atomically only after validation."""
+          input message: message, ok: 'Approve promotion'
+          env.PROMOTE_APPROVED = 'true'
+        }
+      }
+    }
+
+    stage('Publish promotion') {
+      agent { label 'controller' }
+      steps {
+        script {
+          if (env.DRY_RUN_FLAG == 'true') {
+            echo "DRY_RUN=true: skipping signing and production publish for ${env.PROMOTE_ACTION} ${env.PROMOTE_RELEASE_DIR}"
+          } else {
+            if (env.PROMOTE_APPROVED != 'true') {
+              error('Promotion approval is missing; refusing to touch production paths')
+            }
+            sh '''#!/bin/bash
+set -euo pipefail
+scripts/install-promoted-release.sh \
+  --metadata "${WORKSPACE}/promote.properties" \
+  --pkgs-root /pkgs/moonlight
+'''
+          }
+        }
+      }
+    }
+  }
+}
