@@ -45,6 +45,25 @@ LegionView {
 
     readonly property bool logFolderAvailable: Api.hasOpenLogFolder(api)
 
+    // Source offer for the exact build. CI passes the full commit as COMMIT;
+    // local builds fall back to the version string, so only accept a value
+    // that looks like a git object id and otherwise let GitHub resolve HEAD.
+    readonly property string sourceRevision: {
+        var commit = SystemProperties.commitString
+                ? String(SystemProperties.commitString).trim() : ""
+        return /^[0-9a-f]{7,40}$/i.test(commit) ? commit : "HEAD"
+    }
+    readonly property string moonlightSourceUrl:
+        "https://github.com/qtkksd/legiongames-moonlight/tree/" + sourceRevision
+    readonly property string netbirdSourceUrl:
+        "https://github.com/qtkksd/legiongames-netbird/tree/v0.79.0-awg.17"
+    readonly property string thirdPartyNoticesUrl:
+        "https://github.com/qtkksd/legiongames-moonlight/blob/" + sourceRevision +
+        "/THIRD-PARTY-NOTICES.md"
+    readonly property string gplTextUrl:
+        "https://github.com/qtkksd/legiongames-moonlight/blob/" + sourceRevision +
+        "/LICENSE"
+
     readonly property bool offline: appState === "offline" || lastErrorCode === "offline"
     readonly property bool updateRequired: lastErrorCode === "client_update_required" ||
                                            lastErrorCode === "netbird_update_required" ||
@@ -54,8 +73,30 @@ LegionView {
     readonly property string updateUrl: AutoUpdateChecker.updateUrl
     readonly property bool netbirdUpdateAvailable: AutoUpdateChecker.netbirdUpdateAvailable
     readonly property bool netbirdUpdateRequired: AutoUpdateChecker.netbirdUpdateRequired
+    readonly property string netbirdLabel: {
+        if (netbirdStatus === "online") {
+            return qsTr("NetBird — онлайн")
+        }
+        if (netbirdStatus === "missing") {
+            return qsTr("NetBird — не найден")
+        }
+        if (netbirdStatus === "offline") {
+            return qsTr("NetBird — офлайн")
+        }
+        return qsTr("NetBird — проверка")
+    }
+    readonly property string netbirdTone: {
+        if (netbirdStatus === "online") {
+            return "good"
+        }
+        if (netbirdStatus === "offline" || netbirdStatus === "missing") {
+            return "bad"
+        }
+        return "neutral"
+    }
 
     function activate() {
+        Api.checkNetbirdStatus(api)
         AutoUpdateChecker.checkForUpdates()
         clearError()
     }
@@ -67,21 +108,19 @@ LegionView {
         else if (netbirdUpdateButton.visible && netbirdUpdateButton.enabled) {
             netbirdUpdateButton.forceActiveFocus()
         }
-        else if (connectionButton.visible && connectionButton.enabled) {
-            connectionButton.forceActiveFocus()
-        }
         else {
-            settings.forceActiveFocus()
+            connectionButton.forceActiveFocus()
         }
     }
 
     function checkConnection() {
+        Api.checkNetbirdStatus(api)
         AutoUpdateChecker.checkForUpdates()
         Api.retryFailedStep(api)
         if (shell) {
-            shell.loadCatalog(false)
-            shell.refreshWallet()
-            shell.refreshSession()
+            shell.loadCatalog(false, true)
+            shell.refreshWallet(true)
+            shell.refreshSession(true)
         }
     }
 
@@ -92,10 +131,10 @@ LegionView {
         anchors.right: parent.right
         anchors.margins: Theme.spaceXl
         title: qsTr("Настройки")
-        subtitle: qsTr("Приложение и аккаунт")
+        subtitle: qsTr("Приложение, стриминг и аккаунт")
     }
 
-    ScrollView {
+    LegionScrollView {
         anchors.top: header.bottom
         anchors.topMargin: Theme.spaceL
         anchors.left: parent.left
@@ -104,8 +143,6 @@ LegionView {
         anchors.leftMargin: Theme.spaceXl
         anchors.rightMargin: Theme.spaceXl
         anchors.bottomMargin: Theme.spaceL
-        clip: true
-        ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
 
         Column {
             width: parent.width
@@ -114,6 +151,7 @@ LegionView {
             ErrorBanner {
                 width: parent.width
                 visible: settings.updateRequired
+                tone: "danger"
                 text: lastErrorCode === "netbird_update_required" ||
                       (api && api.serverUpdateComponent === "netbird")
                       ? qsTr("Обновите NetBird, чтобы продолжить.")
@@ -125,6 +163,7 @@ LegionView {
             ErrorBanner {
                 width: parent.width
                 visible: settings.offline
+                tone: "warning"
                 text: qsTr("Нет соединения. Проверьте интернет.")
                 detail: qsTr("Без сети клубы, сессии и оплата недоступны.")
                 canRetry: true
@@ -232,18 +271,6 @@ LegionView {
                                      ? qsTr("Обновить Moonlight %1").arg(settings.updateVersion)
                                      : qsTr("Обновить Moonlight"))
                             onClicked: AutoUpdateChecker.installUpdate(settings.updateUrl)
-                        }
-
-                        LegionButton {
-                            kind: "secondary"
-                            text: qsTr("Настройки трансляции")
-                            onClicked: {
-                                try {
-                                    window.navigateTo("qrc:/gui/SettingsView.qml", SettingsView)
-                                }
-                                catch (error) {
-                                }
-                            }
                         }
 
                         Item { Layout.fillWidth: true }
@@ -373,7 +400,7 @@ LegionView {
                         LegionButton {
                             kind: "secondary"
                             text: qsTr("Открыть папку приложения")
-                            onClicked: settings.openUrl("file:///" + settings.appFolder)
+                            onClicked: Api.openInstallFolder(settings.api)
                         }
 
                         LegionButton {
@@ -385,14 +412,51 @@ LegionView {
 
                         LegionButton {
                             kind: "secondary"
-                            text: qsTr("Компьютеры и код подключения")
-                            onClicked: {
-                                try {
-                                    window.navigateTo("qrc:/gui/PcView.qml", PcView)
-                                }
-                                catch (error) {
-                                }
-                            }
+                            text: qsTr("Компьютеры")
+                            onClicked: settings.goSection("computers")
+                        }
+
+                        Item { Layout.fillWidth: true }
+                    }
+                }
+            }
+
+            // ---- streaming ----------------------------------------------
+            NeonFrame {
+                width: parent.width
+                height: streamColumn.implicitHeight + Theme.spaceXl * 2
+
+                ColumnLayout {
+                    id: streamColumn
+                    anchors.fill: parent
+                    anchors.margins: Theme.spaceXl
+                    spacing: Theme.spaceS
+
+                    Label {
+                        text: qsTr("Стриминг")
+                        color: Theme.text
+                        font.pointSize: Theme.fontTitle
+                        font.bold: true
+                    }
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("Качество, звук, управление и хост.")
+                        color: Theme.textMuted
+                        font.pointSize: Theme.fontBody
+                        wrapMode: Text.Wrap
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: Theme.spaceM
+
+                        LegionButton {
+                            id: streamSettingsButton
+                            kind: "secondary"
+                            text: qsTr("Открыть параметры стриминга")
+                            onClicked: settings.go(
+                                           "qrc:/gui/legion/StreamSettingsView.qml", {})
                         }
 
                         Item { Layout.fillWidth: true }
@@ -423,14 +487,20 @@ LegionView {
                         }
 
                         StatusPill {
-                            text: settings.offline ? qsTr("Нет соединения") : qsTr("Онлайн")
+                            text: settings.offline ? qsTr("LegionGames — офлайн")
+                                                   : qsTr("LegionGames — онлайн")
                             tone: settings.offline ? "bad" : "good"
+                        }
+
+                        StatusPill {
+                            text: settings.netbirdLabel
+                            tone: settings.netbirdTone
                         }
                     }
 
                     Label {
                         Layout.fillWidth: true
-                        text: qsTr("Соединение с сервером LegionGames. Трансляция идёт через NetBird и " +
+                        text: qsTr("Соединение с сервером LegionGames. Стриминг идёт через NetBird и " +
                                    "не зависит от этого статуса.")
                         color: Theme.textMuted
                         font.pointSize: Theme.fontBody
@@ -530,22 +600,30 @@ LegionView {
                         wrapMode: Text.Wrap
                     }
 
-                    TextArea {
+                    LegionScrollView {
                         Layout.fillWidth: true
                         Layout.preferredHeight: 120
-                        readOnly: true
-                        selectByMouse: true
-                        wrapMode: TextArea.Wrap
-                        color: Theme.text
-                        font.pointSize: Theme.fontSmall
-                        font.family: "monospace"
-                        text: "app: " + SystemProperties.versionString + "+" +
-                              SystemProperties.commitString.substring(0, 7) + "\n" +
-                              "platform: " + settings.platformName + "\n" +
-                              "arch: " + SystemProperties.friendlyNativeArchName + "\n" +
-                              "account: " + (settings.handle.length > 0 ? settings.handle : "none") + "\n" +
-                              "state: " + (settings.appState.length > 0 ? settings.appState : "unknown") + "\n" +
-                              "last_error: " + (settings.serverErrorCode.length > 0 ? settings.serverErrorCode : "none")
+
+                        TextArea {
+                            id: diagnosticsText
+                            width: parent.width
+                            readOnly: true
+                            selectByMouse: true
+                            wrapMode: TextArea.Wrap
+                            color: Theme.text
+                            font.pointSize: Theme.fontSmall
+                            font.family: "monospace"
+                            text: "app: " + SystemProperties.versionString + "+" +
+                                  SystemProperties.commitString.substring(0, 7) + "\n" +
+                                  "platform: " + settings.platformName + "\n" +
+                                  "arch: " + SystemProperties.friendlyNativeArchName + "\n" +
+                                  "account: " + (settings.handle.length > 0 ? settings.handle : "none") + "\n" +
+                                  "state: " + (settings.appState.length > 0 ? settings.appState : "unknown") + "\n" +
+                                  "vault: " + (settings.vaultPath.length > 0 ? settings.vaultPath : "unavailable") + "\n" +
+                                  "netbird: " + settings.netbirdStatus + "\n" +
+                                  "last_error: " + (settings.serverErrorCode.length > 0 ? settings.serverErrorCode : "none") + "\n" +
+                                  "last_error_message: " + (settings.serverError.length > 0 ? settings.serverError : "none")
+                        }
                     }
 
                     RowLayout {
@@ -554,8 +632,23 @@ LegionView {
 
                         LegionButton {
                             kind: "secondary"
-                            text: qsTr("Поддержка")
-                            onClicked: settings.openUrl("https://legiongames.ru/help/")
+                            text: qsTr("Скопировать диагностику")
+                            onClicked: {
+                                diagnosticsText.selectAll()
+                                diagnosticsText.copy()
+                            }
+                        }
+
+                        LegionButton {
+                            kind: "secondary"
+                            text: qsTr("Telegram-бот")
+                            onClicked: settings.openUrl("https://t.me/legiongamebot")
+                        }
+
+                        LegionButton {
+                            kind: "secondary"
+                            text: qsTr("rem.legiongames@yandex.com")
+                            onClicked: settings.openUrl("mailto:rem.legiongames@yandex.com")
                         }
 
                         Item { Layout.fillWidth: true }
@@ -594,6 +687,75 @@ LegionView {
                         Layout.fillWidth: true
                         text: qsTr("Клиент основан на Moonlight (GPLv3). Один аккаунт — один ПК. " +
                                    "Сервис предназначен для лиц старше 18 лет.")
+                        color: Theme.textDim
+                        font.pointSize: Theme.fontSmall
+                        wrapMode: Text.Wrap
+                    }
+
+                    Label {
+                        Layout.fillWidth: true
+                        Layout.topMargin: Theme.spaceS
+                        text: qsTr("Лицензии и исходный код")
+                        color: Theme.text
+                        font.pointSize: Theme.fontSubtitle
+                        font.bold: true
+                    }
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("Moonlight распространяется по GPLv3, исходный код открыт. " +
+                                   "NetBird client 0.79.0-awg.17 (тег v0.79.0-awg.17) — форк " +
+                                   "LegionGames на основе NetBird (BSD-3-Clause) с изменениями " +
+                                   "AmneziaWG. Это не официальный релиз NetBird.")
+                        color: Theme.textDim
+                        font.pointSize: Theme.fontSmall
+                        wrapMode: Text.Wrap
+                    }
+
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: Theme.spaceS
+
+                        LegionButton {
+                            compact: true
+                            kind: "secondary"
+                            text: qsTr("Исходный код Moonlight")
+                            onClicked: settings.openUrl(settings.moonlightSourceUrl)
+                        }
+
+                        LegionButton {
+                            compact: true
+                            kind: "secondary"
+                            text: qsTr("Форк NetBird")
+                            onClicked: settings.openUrl(settings.netbirdSourceUrl)
+                        }
+
+                        LegionButton {
+                            compact: true
+                            kind: "secondary"
+                            text: qsTr("Сторонние компоненты")
+                            onClicked: settings.openUrl(settings.thirdPartyNoticesUrl)
+                        }
+
+                        LegionButton {
+                            compact: true
+                            kind: "secondary"
+                            text: qsTr("Текст GPLv3")
+                            onClicked: settings.openUrl(settings.gplTextUrl)
+                        }
+                    }
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("ИП Адигамов Р.А., ИНН: 772307873972, ОГРНИП: 325774600216705")
+                        color: Theme.textDim
+                        font.pointSize: Theme.fontSmall
+                        wrapMode: Text.Wrap
+                    }
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("Адрес: г. Москва, ул. Перерва, д. 39, кв. 196")
                         color: Theme.textDim
                         font.pointSize: Theme.fontSmall
                         wrapMode: Text.Wrap

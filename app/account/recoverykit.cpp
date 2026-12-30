@@ -1,10 +1,12 @@
 #include "recoverykit.h"
 
+#include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QSaveFile>
 #include <QStandardPaths>
+#include <QStringList>
 #include <QTextStream>
 #include <QtDebug>
 
@@ -53,15 +55,79 @@ bool restrictToCurrentUser(const QString &path)
 }
 #endif
 
+QStringList kitDirectories()
+{
+    QStringList directories;
+    const QString appDir = QCoreApplication::applicationDirPath();
+    if (!appDir.isEmpty() && QFileInfo(appDir).isWritable()) {
+        directories.append(appDir);
+    }
+
+    for (const auto location : {QStandardPaths::AppLocalDataLocation,
+                                QStandardPaths::AppDataLocation}) {
+        const QString base = QStandardPaths::writableLocation(location);
+        if (!base.isEmpty()) {
+            directories.append(base + QStringLiteral("/recovery"));
+        }
+    }
+
+    // Never put the recovery words in Documents/cloud folders or the system
+    // temp directory. If the install and per-user app-data locations are not
+    // writable, fail and let the UI explain the problem instead of silently
+    // creating an exposed plaintext copy.
+    directories.removeDuplicates();
+    return directories;
+}
+
+bool writeKitFile(const QString &path, const QByteArray &contents, QString *error)
+{
+    // Keep the old file until the replacement is committed. Removing it first
+    // turns a recoverable write failure into permanent loss of the previous kit.
+    QSaveFile file(path);
+    if (file.open(QIODevice::WriteOnly | QIODevice::Text)) {
+        if (file.write(contents) == contents.size() && file.commit()) {
+            return true;
+        }
+        file.cancelWriting();
+    }
+
+    // Some filesystems reject QSaveFile's temp-file rename. Fall back to a
+    // direct truncate so a reprint still succeeds when the file already exists.
+    QFile direct(path);
+    if (direct.open(QIODevice::WriteOnly | QIODevice::Text | QIODevice::Truncate)) {
+        if (direct.write(contents) == contents.size()) {
+            direct.close();
+            return true;
+        }
+        if (error) {
+            *error = direct.errorString();
+        }
+        direct.close();
+    }
+    else if (error) {
+        *error = direct.errorString();
+    }
+    return false;
+}
+
 } // namespace
 
 QString RecoveryKit::defaultDirectory()
 {
-    QString documents = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
-    if (documents.isEmpty()) {
-        documents = QDir::homePath() + QStringLiteral("/Documents");
+    // Prefer the installation directory when it is writable (portable/custom
+    // installs). Program Files is read-only for a normal user, so fall back to
+    // the per-user application data directory instead of Documents, which is
+    // often synced to a cloud drive.
+    const QString appDir = QCoreApplication::applicationDirPath();
+    if (!appDir.isEmpty() && QFileInfo(appDir).isWritable()) {
+        return appDir;
     }
-    return documents + QStringLiteral("/LegionGames");
+
+    QString base = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    if (base.isEmpty()) {
+        base = QDir::homePath() + QStringLiteral("/.legiongames");
+    }
+    return base + QStringLiteral("/recovery");
 }
 
 QString RecoveryKit::suggestedPath(const QString &handle)
@@ -89,7 +155,6 @@ bool RecoveryKit::isSyncedFolder(const QString &path)
             return true;
         }
     }
-
     // Cloud clients also let the user move the folder and point an environment
     // variable at it, which the path check alone would miss.
     const QStringList environment = {
@@ -158,36 +223,35 @@ RecoveryKit::Result RecoveryKit::write(const QString &handle, const QStringList 
         return result;
     }
 
-    const QString directory = defaultDirectory();
-    if (!QDir().mkpath(directory)) {
-        result.errorCode = QStringLiteral("recovery_kit_write_failed");
-        result.message = QStringLiteral("Не удалось создать папку для памятки.");
-        return result;
-    }
-
-    const QString path = directory + QStringLiteral("/legiongames-recovery-") +
-                         sanitizedHandle(handle) + QStringLiteral(".txt");
-
-    QSaveFile file(path);
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
-        result.errorCode = QStringLiteral("recovery_kit_write_failed");
-        result.message = QStringLiteral("Освободите место на диске и повторите.");
-        qWarning() << "RecoveryKit: cannot open" << path << file.errorString();
-        return result;
-    }
-
     const QByteArray contents =
         buildContents(handle, words, deviceLabel, date).toUtf8();
-    if (file.write(contents) != contents.size() || !file.commit()) {
+    const QString fileName = QStringLiteral("/legiongames-recovery-") +
+                             sanitizedHandle(handle) + QStringLiteral(".txt");
+
+    QString path;
+    QString lastError;
+    for (const QString &directory : kitDirectories()) {
+        if (!QDir().mkpath(directory)) {
+            lastError = QStringLiteral("cannot create %1").arg(directory);
+            continue;
+        }
+        const QString candidate = directory + fileName;
+        if (writeKitFile(candidate, contents, &lastError)) {
+            path = candidate;
+            break;
+        }
+        qWarning() << "RecoveryKit: cannot write" << candidate << lastError;
+    }
+
+    if (path.isEmpty()) {
         result.errorCode = QStringLiteral("recovery_kit_write_failed");
-        result.message = QStringLiteral("Не удалось записать памятку. Освободите место на диске.");
-        qWarning() << "RecoveryKit: write failed" << path;
+        result.message = QStringLiteral("Не удалось записать памятку. Проверьте папку приложения.");
+        qWarning() << "RecoveryKit: all locations failed, last error:" << lastError;
         return result;
     }
 
 #ifdef Q_OS_WIN32
     if (!restrictToCurrentUser(path)) {
-        qWarning() << "RecoveryKit: failed to set user-only ACL on" << path;
         QFile::remove(path);
         result.errorCode = QStringLiteral("recovery_kit_acl_failed");
         result.message = QStringLiteral("Не удалось ограничить доступ к файлу памятки.");
@@ -196,7 +260,6 @@ RecoveryKit::Result RecoveryKit::write(const QString &handle, const QStringList 
 #else
     // 0600: owner read/write only.
     if (!QFile::setPermissions(path, QFileDevice::ReadOwner | QFileDevice::WriteOwner)) {
-        qWarning() << "RecoveryKit: failed to set 0600 on" << path;
         QFile::remove(path);
         result.errorCode = QStringLiteral("recovery_kit_acl_failed");
         result.message = QStringLiteral("Не удалось ограничить доступ к файлу памятки.");

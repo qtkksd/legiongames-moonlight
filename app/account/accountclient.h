@@ -21,14 +21,23 @@ struct ApiResult
     bool ok = false;
     int httpStatus = 0;
     QJsonObject json;
+    // Server error envelope `details` (for example the deletion grace window
+    // on `account_deletion_pending`). Top-level details win over a nested
+    // `error.details` object.
     QJsonObject errorDetails;
     QString errorCode;
     QString message;
     QString requestId;
     bool networkError = false;
+    // Transport metadata for the request-policy layer. A GET may be retried
+    // automatically; a mutation must use the same idempotency key instead.
+    bool retryable = false;
+    int retryAfterSeconds = 0;
 };
 
-// JSON client for https://legiongames.ru/app/v1.
+// JSON client for the LegionGames app API. The base URL defaults to
+// production; this staging branch uses django-stg.legiongames.cell and
+// LG_API_BASE_URL can override either build.
 //
 // - Bearer access token stays in memory (15 minutes).
 // - Rotating refresh token lives in the OS vault (14 days).
@@ -50,21 +59,34 @@ public:
     static QString apiBaseUrl();
     static QString clientVersion();
 
-    // Absolute URL for a path below the account API base (which already ends
-    // in /app/v1), e.g. apiUrl("/updates").
-    static QUrl apiUrl(const QString &path);
-
     // Latest known installed NetBird version. Sent as X-Netbird-Version on
     // requests so the server can enforce its minimum NetBird version. The
     // value is cached statically and never blocks or alters the device proof.
     static void setNetbirdVersion(const QString &version);
     static QString netbirdVersion();
 
+    // Absolute URL for a path below the account API base (which already ends
+    // in /app/v1), e.g. apiUrl("/sessions/<id>/pin"). Every credential-bearing
+    // caller (account API, lease PIN relay) must resolve its URL here so a
+    // LG_API_BASE_URL test/staging override applies to all of them.
+    static QUrl apiUrl(const QString &path);
+
+    // Absolute URL on the same origin but outside the versioned API prefix.
+    // Used by the queue SSE endpoint, which is mounted at the site root.
+    static QUrl apiOriginUrl(const QString &path);
+
+    // Applies the one transport policy shared by the account API, the queue
+    // SSE stream and the lease PIN relay: no cookies, no redirects, HSTS and
+    // the same certificate pins. Callers own the manager.
+    static void configureNetworkManager(QNetworkAccessManager *manager);
+
     static QByteArray proofPayload(const QByteArray &body, const QString &method,
                                    const QString &path, qint64 iat, qint64 exp,
                                    const QByteArray &jtiBase64Url);
     static QByteArray buildProof(DeviceKey *key, const QByteArray &body, const QString &method,
                                  const QString &path, QString *errorCode);
+    static bool isRetryableRequest(const QByteArray &method, bool networkError, int httpStatus);
+    static bool isPinnedCertificate(const QByteArray &digest);
 
     // Parses an app API response body into ApiResult. Exposed so response
     // parsing (error envelope and `details`) has a direct unit test without a
@@ -73,6 +95,11 @@ public:
     static ApiResult parseResponse(const QByteArray &payload, int httpStatus,
                                    bool transportFailure = false,
                                    const QString &transportErrorCode = QString());
+
+    // Terminal authentication failures: the stored device key may still be
+    // valid, but the session cannot be used again without a new login
+    // ceremony. The UI must leave signed_in and offer login/recovery.
+    static bool isTerminalAuthError(const QString &code);
 
     void setDeviceKey(DeviceKey *key);
     DeviceKey *deviceKey() const { return m_deviceKey; }
@@ -115,6 +142,8 @@ private:
         bool isRefresh = false;
         bool retried = false;
         bool refreshed = false;
+        int tokenEpoch = 0;
+        int refreshGeneration = 0;
         QString requestId;
         Callback callback;
     };
@@ -146,6 +175,11 @@ private:
 
     bool m_refreshing = false;
     QList<std::function<void(bool)>> m_refreshWaiters;
+
+    // Incremented on every clearTokens(). A refresh reply that belongs to an
+    // older epoch is discarded so a logout cannot be undone by a slow refresh.
+    int m_tokenEpoch = 0;
+    int m_refreshGeneration = 0;
 
     QHash<QNetworkReply *, Pending> m_pending;
 };

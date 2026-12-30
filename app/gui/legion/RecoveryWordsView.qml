@@ -44,10 +44,6 @@ LegionView {
 
     function confirm() {
         Api.confirmWordsSaved(api)
-        if (shell) {
-            shell.wordsVisible = false
-        }
-        Api.refreshMe(api)
     }
 
     function close() {
@@ -88,7 +84,7 @@ LegionView {
                         Layout.fillWidth: true
                         text: qsTr("Набор восстановления")
                         color: Theme.accent
-                        font.pointSize: Theme.fontTitle + 2
+                        font.pointSize: Theme.fontTitle
                         font.bold: true
                     }
 
@@ -96,7 +92,7 @@ LegionView {
                         visible: words.closeAllowed
                         text: qsTr("Закрыть")
                         color: Theme.textMuted
-                        font.pointSize: Theme.fontSmall + 1
+                        font.pointSize: Theme.fontSmall
                     }
 
                     LegionButton {
@@ -112,7 +108,7 @@ LegionView {
                     Layout.fillWidth: true
                     text: qsTr("Сохраните восемь слов")
                     color: Theme.text
-                    font.pointSize: Theme.fontHero + 4
+                    font.pointSize: Theme.fontHero
                     font.bold: true
                     wrapMode: Text.Wrap
                 }
@@ -121,7 +117,7 @@ LegionView {
                     Layout.fillWidth: true
                     text: qsTr("Аккаунт: %1").arg(words.shownHandle.length > 0 ? words.shownHandle : "—")
                     color: Theme.textMuted
-                    font.pointSize: Theme.fontBody + 3
+                    font.pointSize: Theme.fontSubtitle
                 }
 
                 Label {
@@ -129,7 +125,7 @@ LegionView {
                     visible: words.wordList.length === 0
                     text: qsTr("Слова не удалось получить. Выпустите новый набор.")
                     color: Theme.warning
-                    font.pointSize: Theme.fontBody + 3
+                    font.pointSize: Theme.fontSubtitle
                     wrapMode: Text.Wrap
                 }
 
@@ -160,16 +156,17 @@ LegionView {
                                 Label {
                                     text: (index + 1) + "."
                                     color: Theme.textDim
-                                    font.pointSize: Theme.fontBody + 2
+                                    font.pointSize: Theme.fontSubtitle
                                     font.bold: true
                                 }
 
-                                Label {
+                                SelectableText {
                                     Layout.fillWidth: true
                                     text: modelData
                                     color: Theme.text
-                                    font.pointSize: Theme.fontTitle + 2
+                                    font.pointSize: Theme.fontTitle
                                     font.family: "monospace"
+                                    wrapMode: TextEdit.NoWrap
                                 }
                             }
                         }
@@ -181,30 +178,26 @@ LegionView {
                     text: qsTr("Эти слова показываются один раз. Запишите их на бумагу и храните " +
                                "отдельно от компьютера. Любой, у кого есть слова, может восстановить аккаунт.")
                     color: Theme.warning
-                    font.pointSize: Theme.fontBody + 3
+                    font.pointSize: Theme.fontSubtitle
                     wrapMode: Text.Wrap
                 }
 
                 Label {
                     Layout.fillWidth: true
-                    text: {
-                        if (shell && shell.kitPath.length > 0) {
-                            return qsTr("Файл с набором сохранён: %1").arg(shell.kitPath)
-                        }
-                        return qsTr("Файл с набором сохранён в папке «Документы/LegionGames».")
-                    }
+                    text: qsTr("Файл с набором сохранён на этом компьютере:")
                     color: Theme.textMuted
-                    font.pointSize: Theme.fontSmall + 2
+                    font.pointSize: Theme.fontBody
                     wrapMode: Text.Wrap
                 }
 
-                Label {
+                SelectableText {
                     Layout.fillWidth: true
-                    visible: shell ? shell.kitInSyncedFolder : false
-                    text: qsTr("Эта папка синхронизируется с облаком. Храните набор отдельно от компьютера.")
-                    color: Theme.warning
-                    font.pointSize: Theme.fontSmall + 2
-                    wrapMode: Text.Wrap
+                    visible: recoveryKitPath.length > 0
+                    text: recoveryKitPath
+                    color: Theme.textDim
+                    font.pointSize: Theme.fontSmall
+                    font.family: "monospace"
+                    wrapMode: TextEdit.WrapAnywhere
                 }
 
                 RowLayout {
@@ -239,7 +232,8 @@ LegionView {
 
                 ErrorBanner {
                     Layout.fillWidth: true
-                    visible: words.hasError
+                    visible: words.hasInlineError
+                    tone: words.errorTone
                     text: words.errorText
                     canRetry: false
                 }

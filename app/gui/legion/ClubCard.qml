@@ -17,22 +17,30 @@ Rectangle {
     property bool stale: false
     property bool hasFunds: true
     property bool current: false
+    property bool hovered: false
 
     signal activated()
 
     implicitHeight: 124
     radius: Theme.radiusM
     color: current ? "#1f1414" : Theme.panel
+    property color borderColor: (current || hovered) ? Theme.accent : Theme.line
     border.width: current ? 2 : 1
-    border.color: current ? Theme.accent : Theme.line
+    border.color: borderColor
+
+    Behavior on borderColor {
+        ColorAnimation { duration: 180; easing.type: Easing.OutCubic }
+    }
 
     RowLayout {
         anchors.fill: parent
         anchors.margins: Theme.spaceL
         spacing: Theme.spaceXl
+        clip: true
 
         ColumnLayout {
             Layout.fillWidth: true
+            Layout.minimumWidth: 0
             Layout.fillHeight: true
             spacing: Theme.spaceXs
 
@@ -46,7 +54,8 @@ Rectangle {
                     font.pointSize: Theme.fontTitle
                     font.bold: true
                     elide: Text.ElideRight
-                    Layout.fillWidth: true
+                    Layout.fillWidth: false
+                    Layout.maximumWidth: card.width * 0.5
                 }
 
                 StatusPill {
@@ -59,14 +68,20 @@ Rectangle {
                     text: qsTr("Данные устарели")
                     tone: "warn"
                 }
+
+                Item { Layout.fillWidth: true }
             }
 
             Label {
                 Layout.fillWidth: true
-                text: card.club.specs ? card.club.specs : ""
+                visible: text.length > 0
+                text: Api.specSummary(card.club.specs, 3)
                 color: Theme.textMuted
                 font.pointSize: Theme.fontBody
+                maximumLineCount: 1
+                wrapMode: Text.NoWrap
                 elide: Text.ElideRight
+                textFormat: Text.PlainText
             }
 
             Label {
@@ -91,6 +106,9 @@ Rectangle {
         }
 
         ColumnLayout {
+            Layout.alignment: Qt.AlignVCenter
+            Layout.preferredWidth: 170
+            Layout.maximumWidth: 220
             spacing: Theme.spaceXs
 
             Label {
@@ -100,14 +118,9 @@ Rectangle {
                 font.bold: true
                 horizontalAlignment: Text.AlignRight
                 Layout.alignment: Qt.AlignRight
-            }
-
-            Label {
-                text: qsTr("ПК: %1 из %2").arg(card.club.free_units || 0).arg(card.club.total_units || 0)
-                color: Theme.textMuted
-                font.pointSize: Theme.fontSmall
-                horizontalAlignment: Text.AlignRight
-                Layout.alignment: Qt.AlignRight
+                Layout.fillWidth: true
+                elide: Text.ElideRight
+                maximumLineCount: 1
             }
 
             Label {
@@ -118,6 +131,9 @@ Rectangle {
                 font.pointSize: Theme.fontSmall
                 horizontalAlignment: Text.AlignRight
                 Layout.alignment: Qt.AlignRight
+                Layout.fillWidth: true
+                elide: Text.ElideRight
+                maximumLineCount: 1
             }
 
             Label {
@@ -127,6 +143,9 @@ Rectangle {
                 font.pointSize: Theme.fontSmall
                 horizontalAlignment: Text.AlignRight
                 Layout.alignment: Qt.AlignRight
+                Layout.fillWidth: true
+                elide: Text.ElideRight
+                maximumLineCount: 1
             }
         }
 
@@ -142,6 +161,8 @@ Rectangle {
         anchors.fill: parent
         hoverEnabled: true
         cursorShape: Qt.PointingHandCursor
+        onEntered: card.hovered = true
+        onExited: card.hovered = false
         onClicked: card.activated()
     }
 }

@@ -23,6 +23,7 @@ LegionView {
     property string intentStatus: ""
     property string intentAmount: ""
     property string intentBonus: ""
+    property string promoCode: ""
     property int pollTries: 0
     property bool submitting: false
 
@@ -58,12 +59,20 @@ LegionView {
     readonly property bool canReissue: Api.hasReissueHandoff(api) && publicId.length > 0
 
     function activate() {
+        pollTimer.stop()
         submitting = false
         reissuing = false
         pollTries = 0
         intentStatus = ""
         intentAmount = ""
         intentBonus = ""
+        publicId = ""
+        handoffUrl = ""
+        handoffAt = 0
+        handoffFresh = false
+        promoCode = ""
+        selectedClubId = -1
+        stage = "form"
         if (shell) {
             shell.refreshWallet()
             if (shell.catalog.length === 0) {
@@ -77,13 +86,19 @@ LegionView {
                 handoffUrl = String(params.handoffUrl)
                 handoffAt = new Date().getTime()
                 refreshHandoffFreshness()
-                openExternal(handoffUrl)
+                payment.openUrl(handoffUrl)
             }
             pollTimer.start()
             return
         }
         if (params && params.clubId !== undefined) {
             selectedClubId = params.clubId
+        }
+        if (params && params.promoCode) {
+            promoCode = String(params.promoCode)
+            if (promoField) {
+                promoField.text = promoCode
+            }
         }
         stage = "form"
     }
@@ -111,7 +126,10 @@ LegionView {
         }
         clearError()
         submitting = true
-        Api.createTopup(api, clubId, (amount * 1.0).toFixed(2))
+        if (!Api.createTopup(api, clubId, (amount * 1.0).toFixed(2), promoCode)) {
+            submitting = false
+            showError("unsupported_capability", "", "topup")
+        }
     }
 
     function checkStatus() {
@@ -124,7 +142,7 @@ LegionView {
         if (!handoffFresh) {
             return
         }
-        openExternal(handoffUrl)
+        payment.openUrl(handoffUrl)
     }
 
     // The handoff code lives 120 s. Once it is stale, ask the backend for a
@@ -150,12 +168,21 @@ LegionView {
     }
 
     function finishWith(status) {
+        var wasSucceeded = stage === "succeeded"
         pollTimer.stop()
         intentStatus = status
         if (status === "succeeded") {
             stage = "succeeded"
             if (shell) {
-                shell.refreshWallet()
+                shell.refreshWallet(true)
+                if (!wasSucceeded && shell.notifications) {
+                    shell.notifications.notifySuccess(
+                        qsTr("Баланс пополнен"),
+                        qsTr("Деньги зачислены на баланс клуба."),
+                        payment.intentAmount.length > 0
+                            ? qsTr("Сумма: %1").arg(Theme.money(payment.intentAmount))
+                            : "")
+                }
             }
         }
         else if (status === "failed") {
@@ -185,7 +212,7 @@ LegionView {
                 payment.refreshHandoffFreshness()
                 payment.stage = "waiting"
                 if (payment.handoffUrl.length > 0) {
-                    payment.openExternal(payment.handoffUrl)
+                    payment.openUrl(payment.handoffUrl)
                 }
                 payment.startPolling()
             }
@@ -203,7 +230,7 @@ LegionView {
                     payment.handoffAt = new Date().getTime()
                     payment.refreshHandoffFreshness()
                     payment.stage = "waiting"
-                    payment.openExternal(url)
+                    payment.openUrl(url)
                     payment.startPolling()
                 }
             }
@@ -218,7 +245,7 @@ LegionView {
                 else {
                     payment.intentStatus = status.length > 0 ? status : "pending"
                     if (payment.pollTries >= 30) {
-                        payment.pollTimer.stop()
+                        pollTimer.stop()
                         payment.stage = "timeout"
                     }
                 }
@@ -238,7 +265,7 @@ LegionView {
                 payment.pollTries = payment.pollTries + 1
                 payment.showError(code, message, op)
                 if (code === "not_found" || payment.pollTries >= 30) {
-                    payment.pollTimer.stop()
+                    pollTimer.stop()
                     payment.stage = "timeout"
                 }
             }
@@ -272,14 +299,11 @@ LegionView {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.margins: Theme.spaceXl
-        showBack: true
-        backText: qsTr("Назад")
         title: qsTr("Пополнение")
         subtitle: payment.clubName
-        onBack: payment.goBack()
     }
 
-    ScrollView {
+    LegionScrollView {
         anchors.top: header.bottom
         anchors.topMargin: Theme.spaceL
         anchors.left: parent.left
@@ -288,8 +312,6 @@ LegionView {
         anchors.leftMargin: Theme.spaceXl
         anchors.rightMargin: Theme.spaceXl
         anchors.bottomMargin: Theme.spaceL
-        clip: true
-        ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
 
         Column {
             width: parent.width
@@ -313,7 +335,7 @@ LegionView {
                         Layout.fillWidth: true
                         text: qsTr("Пополнение баланса")
                         color: Theme.text
-                        font.pointSize: Theme.fontHero
+                        font.pointSize: Theme.fontHeader
                         font.bold: true
                     }
 
@@ -322,7 +344,7 @@ LegionView {
                         text: qsTr("Баланс пополняется для одного клуба. Чек 54-ФЗ придёт на email, " +
                                    "который вы укажете в браузере.")
                         color: Theme.textMuted
-                        font.pointSize: Theme.fontBody
+                        font.pointSize: Theme.fontTitle
                         wrapMode: Text.Wrap
                     }
 
@@ -335,7 +357,7 @@ LegionView {
                         Label {
                             text: qsTr("Выберите клуб")
                             color: Theme.textMuted
-                            font.pointSize: Theme.fontSmall
+                            font.pointSize: Theme.fontSubtitle
                         }
 
                         Repeater {
@@ -358,14 +380,14 @@ LegionView {
                                         Layout.fillWidth: true
                                         text: modelData.name
                                         color: Theme.text
-                                        font.pointSize: Theme.fontSubtitle
+                                        font.pointSize: Theme.fontLarge
                                         font.bold: true
                                     }
 
                                     Label {
                                         text: Theme.pricePerHour(modelData.price_per_hour)
                                         color: Theme.textMuted
-                                        font.pointSize: Theme.fontSmall
+                                        font.pointSize: Theme.fontSubtitle
                                     }
                                 }
 
@@ -381,7 +403,7 @@ LegionView {
                     Label {
                         text: qsTr("Сумма")
                         color: Theme.textMuted
-                        font.pointSize: Theme.fontSmall
+                        font.pointSize: Theme.fontSubtitle
                     }
 
                     RowLayout {
@@ -405,14 +427,27 @@ LegionView {
                         Item { Layout.fillWidth: true }
                     }
 
+                    Label {
+                        text: qsTr("Своя сумма")
+                        color: Theme.textMuted
+                        font.pointSize: Theme.fontSubtitle
+                    }
+
                     TextField {
                         id: amountField
-                        Layout.preferredWidth: 220
+                        Layout.fillWidth: true
+                        placeholderText: qsTr("Своя сумма")
+                        font.pointSize: Theme.fontLarge
                         text: String(payment.amount)
                         validator: IntValidator { bottom: 1; top: 10000 }
                         inputMethodHints: Qt.ImhDigitsOnly
                         onTextChanged: {
-                            var value = parseInt(text, 10)
+                            var trimmed = text.trim()
+                            if (trimmed.length === 0) {
+                                payment.amount = 0
+                                return
+                            }
+                            var value = parseInt(trimmed, 10)
                             if (!isNaN(value)) {
                                 payment.amount = value
                             }
@@ -420,10 +455,24 @@ LegionView {
                     }
 
                     Label {
+                        text: qsTr("Промокод")
+                        color: Theme.textMuted
+                        font.pointSize: Theme.fontSubtitle
+                    }
+
+                    TextField {
+                        id: promoField
+                        Layout.fillWidth: true
+                        placeholderText: qsTr("Если есть — введите код")
+                        font.pointSize: Theme.fontLarge
+                        onTextChanged: payment.promoCode = text.trim()
+                    }
+
+                    Label {
                         Layout.fillWidth: true
                         text: qsTr("Минимум 1 ₽, максимум 10 000 ₽.")
                         color: Theme.textDim
-                        font.pointSize: Theme.fontCaption
+                        font.pointSize: Theme.fontBody
                     }
 
                     BalancePanel {
@@ -437,7 +486,8 @@ LegionView {
 
                     ErrorBanner {
                         Layout.fillWidth: true
-                        visible: payment.hasError && payment.stage === "form"
+                        visible: payment.hasInlineError && payment.stage === "form"
+                        tone: payment.errorTone
                         text: payment.errorText
                         detail: payment.serverError
                         canRetry: payment.canPay
@@ -505,14 +555,14 @@ LegionView {
                             Label {
                                 text: qsTr("Платёж обрабатывается")
                                 color: Theme.text
-                                font.pointSize: Theme.fontHero
+                                font.pointSize: Theme.fontHeader
                                 font.bold: true
                             }
 
                             Label {
                                 text: qsTr("Можно закрыть это окно: оплата подтвердится на сервере.")
                                 color: Theme.textMuted
-                                font.pointSize: Theme.fontBody
+                                font.pointSize: Theme.fontTitle
                             }
                         }
                     }
@@ -523,7 +573,7 @@ LegionView {
                                    "Баланс обновится только после подтверждения сервером.")
                             .arg(Theme.money(payment.amount)).arg(payment.clubName)
                         color: Theme.text
-                        font.pointSize: Theme.fontBody
+                        font.pointSize: Theme.fontTitle
                         wrapMode: Text.Wrap
                     }
 
@@ -535,13 +585,14 @@ LegionView {
                                  ? qsTr("Ссылка на оплату действует 2 минуты. Откройте платёж снова — клуб и сумма останутся прежними.")
                                  : qsTr("Ссылка на оплату истекла. Если оплата не прошла, создайте новое пополнение."))
                         color: payment.handoffFresh ? Theme.textMuted : Theme.warning
-                        font.pointSize: Theme.fontSmall
+                        font.pointSize: Theme.fontSubtitle
                         wrapMode: Text.Wrap
                     }
 
                     ErrorBanner {
                         Layout.fillWidth: true
-                        visible: payment.hasError
+                        visible: payment.hasInlineError
+                        tone: payment.errorTone
                         text: payment.errorText
                         detail: payment.serverError
                         canRetry: true
@@ -604,7 +655,7 @@ LegionView {
                         text: Api.intentStatusText(payment.intentStatus)
                         color: payment.stage === "succeeded" ? Theme.success
                                                               : (payment.stage === "failed" ? Theme.error : Theme.text)
-                        font.pointSize: Theme.fontHero
+                        font.pointSize: Theme.fontHeader
                         font.bold: true
                         wrapMode: Text.Wrap
                     }
@@ -617,7 +668,7 @@ LegionView {
                             .arg(Theme.money(payment.intentAmount.length > 0 ? payment.intentAmount
                                                                              : payment.amount))
                         color: Theme.text
-                        font.pointSize: Theme.fontBody
+                        font.pointSize: Theme.fontTitle
                         wrapMode: Text.Wrap
                     }
 
@@ -626,7 +677,7 @@ LegionView {
                         visible: payment.stage === "failed"
                         text: qsTr("Деньги не списаны. Проверьте данные карты и попробуйте снова.")
                         color: Theme.textMuted
-                        font.pointSize: Theme.fontBody
+                        font.pointSize: Theme.fontTitle
                         wrapMode: Text.Wrap
                     }
 
@@ -635,7 +686,7 @@ LegionView {
                         visible: payment.stage === "canceled"
                         text: qsTr("Платёж отменён. Можно создать новое пополнение.")
                         color: Theme.textMuted
-                        font.pointSize: Theme.fontBody
+                        font.pointSize: Theme.fontTitle
                         wrapMode: Text.Wrap
                     }
 
@@ -644,7 +695,7 @@ LegionView {
                         visible: payment.stage === "timeout"
                         text: qsTr("Платёж пока не подтверждён. Проверьте статус ещё раз через минуту.")
                         color: Theme.warning
-                        font.pointSize: Theme.fontBody
+                        font.pointSize: Theme.fontTitle
                         wrapMode: Text.Wrap
                     }
 
@@ -662,7 +713,7 @@ LegionView {
                         Layout.fillWidth: true
                         text: qsTr("Возврат — через поддержку.")
                         color: Theme.textMuted
-                        font.pointSize: Theme.fontSmall
+                        font.pointSize: Theme.fontSubtitle
                     }
 
                     RowLayout {

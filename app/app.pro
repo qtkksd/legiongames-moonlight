@@ -184,12 +184,15 @@ macx {
 
 SOURCES += \
     account/accountclient.cpp \
+    account/queueeventstream.cpp \
     account/consent.cpp \
     account/cryptoutil.cpp \
     account/deeplink.cpp \
+    account/deletionstate.cpp \
     account/devicekey.cpp \
     account/legionapi.cpp \
     account/recoverykit.cpp \
+    account/sessionhealthagent.cpp \
     account/updatemanifest.cpp \
     account/updatepolicy.cpp \
     account/vault.cpp \
@@ -205,6 +208,8 @@ SOURCES += \
     backend/computermanager.cpp \
     backend/netbirddiscovery.cpp \
     backend/legionconnect.cpp \
+    backend/notificationsound.cpp \
+    backend/streamlauncher.cpp \
     backend/boxartmanager.cpp \
     backend/richpresencemanager.cpp \
     cli/commandlineparser.cpp \
@@ -238,12 +243,15 @@ SOURCES += \
 
 HEADERS += \
     account/accountclient.h \
+    account/queueeventstream.h \
     account/consent.h \
     account/cryptoutil.h \
     account/deeplink.h \
+    account/deletionstate.h \
     account/devicekey.h \
     account/legionapi.h \
     account/recoverykit.h \
+    account/sessionhealthagent.h \
     account/updatemanifest.h \
     account/updatepolicy.h \
     account/vault.h \
@@ -262,6 +270,8 @@ HEADERS += \
     backend/computermanager.h \
     backend/netbirddiscovery.h \
     backend/legionconnect.h \
+    backend/notificationsound.h \
+    backend/streamlauncher.h \
     backend/boxartmanager.h \
     backend/richpresencemanager.h \
     cli/commandlineparser.h \
@@ -491,6 +501,12 @@ wayland {
 RESOURCES += \
     resources.qrc \
     qml.qrc
+
+# QA panel is staging-only. The production build has no QA resource and no
+# route to it, so the page cannot be reached or loaded there.
+contains(DEFINES, LG_STAGING_BUILD) {
+    RESOURCES += qa.qrc
+}
 
 TRANSLATIONS += \
     languages/qml_zh_CN.ts \

@@ -21,6 +21,28 @@ void AppModel::initialize(ComputerManager* computerManager, int computerIndex, b
     updateAppList(m_Computer->appList);
 }
 
+int AppModel::indexOfAppNamed(const QString &name) const
+{
+    const QString wanted = name.trimmed();
+    if (wanted.isEmpty()) {
+        return -1;
+    }
+    for (int i = 0; i < m_VisibleApps.count(); ++i) {
+        if (m_VisibleApps[i].name.compare(wanted, Qt::CaseInsensitive) == 0) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+QString AppModel::appNameAt(int appIndex) const
+{
+    if (appIndex < 0 || appIndex >= m_VisibleApps.count()) {
+        return QString();
+    }
+    return m_VisibleApps.at(appIndex).name;
+}
+
 int AppModel::getRunningAppId()
 {
     return m_CurrentGameId;

@@ -7,7 +7,8 @@ import "Theme.js" as Theme
 import ".."
 
 // Queue: joining, waiting, slot ready with a claim countdown, expired/left.
-// The claim is the only step that reserves a PC; there is no auto-connect.
+// The claim is the only step that reserves a PC; the detailed session page
+// continues from the pending lease it creates.
 LegionView {
     id: queue
 
@@ -122,18 +123,64 @@ LegionView {
             }
             else if (op === "queue_claim") {
                 queue.claiming = false
-                queue.go("qrc:/gui/legion/SessionView.qml", {})
+                // The claim already created the pending lease and the PC
+                // reservation server-side. The detailed session page owns the
+                // loading flow, so it must continue it automatically.
+                queue.go("qrc:/gui/legion/SessionView.qml", { autoConnect: true })
             }
         }
 
         function onFailed(op, code, message) {
-            if (op === "queue_join" || op === "queue_leave" || op === "queue_claim") {
-                queue.joining = false
-                queue.claiming = false
-                queue.showError(code, message, op)
+            if (op !== "queue_join" && op !== "queue_leave" && op !== "queue_claim") {
+                return
+            }
+            queue.joining = false
+            queue.claiming = false
+
+            // The entry is gone (claimed, expired or removed elsewhere). There
+            // is nothing to claim from this page: drop the stale error and let
+            // the refreshed snapshot describe the queue. Never navigate to a
+            // session on this code.
+            if (op === "queue_claim" && code === "queue_entry_not_found") {
+                queue.clearError()
                 if (queue.shell) {
-                    queue.shell.refreshQueue()
+                    queue.shell.refreshQueue(true)
                 }
+                return
+            }
+
+            // A live lease means this slot was already claimed (another
+            // window, a retried request or a slow reply). Only continue into
+            // the session page when that lease belongs to the club this queue
+            // entry is for; a lease at another club must not hijack the page.
+            if (op === "queue_claim" && queue.shell && queue.shell.session !== null &&
+                    queue.entry !== null) {
+                var liveSession = queue.shell.session
+                var liveStatus = String(liveSession.status || "")
+                var sameClub = liveSession.club_id !== undefined &&
+                               liveSession.club_id !== null &&
+                               queue.entry.club_id !== undefined &&
+                               queue.entry.club_id !== null &&
+                               String(liveSession.club_id) === String(queue.entry.club_id)
+                if (sameClub && (liveStatus === "pending" || liveStatus === "active" ||
+                                 liveStatus === "disconnected")) {
+                    queue.clearError()
+                    queue.go("qrc:/gui/legion/SessionView.qml", { autoConnect: true })
+                    return
+                }
+            }
+
+            if (op === "queue_claim" &&
+                    (code === "queue_not_notified" || code === "queue_deadline_expired")) {
+                // The deadline passed or the slot is not ready; the refreshed
+                // snapshot tells the story without a dead banner.
+                queue.clearError()
+            }
+            else {
+                queue.showError(code, message, op)
+            }
+            if (queue.shell) {
+                queue.shell.refreshQueue(true)
             }
         }
     }
@@ -151,14 +198,11 @@ LegionView {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.margins: Theme.spaceXl
-        showBack: true
-        backText: qsTr("Назад")
         title: qsTr("Очередь")
         subtitle: queue.clubName.length > 0 ? queue.clubName : qsTr("Свободных ПК нет")
-        onBack: queue.goBack()
     }
 
-    ScrollView {
+    LegionScrollView {
         anchors.top: header.bottom
         anchors.topMargin: Theme.spaceL
         anchors.left: parent.left
@@ -167,8 +211,6 @@ LegionView {
         anchors.leftMargin: Theme.spaceXl
         anchors.rightMargin: Theme.spaceXl
         anchors.bottomMargin: Theme.spaceL
-        clip: true
-        ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
 
         Column {
             width: parent.width
@@ -254,7 +296,7 @@ LegionView {
                         Label {
                             text: Theme.clockShort(queue.claimSeconds)
                             color: Theme.accent
-                            font.pointSize: 44
+                            font.pointSize: Theme.fontIcon
                             font.bold: true
                         }
 
@@ -304,7 +346,8 @@ LegionView {
 
                     ErrorBanner {
                         Layout.fillWidth: true
-                        visible: queue.hasError
+                        visible: queue.hasInlineError
+                        tone: queue.errorTone
                         text: queue.errorText
                         detail: queue.serverError
                         canRetry: true
@@ -313,7 +356,7 @@ LegionView {
                                 queue.join()
                             }
                             else if (queue.shell) {
-                                queue.shell.refreshQueue()
+                                queue.shell.refreshQueue(true)
                             }
                         }
                     }
@@ -379,7 +422,7 @@ LegionView {
                             text: qsTr("Обновить")
                             onClicked: {
                                 if (queue.shell) {
-                                    queue.shell.refreshQueue()
+                                    queue.shell.refreshQueue(true)
                                 }
                             }
                         }
@@ -391,6 +434,7 @@ LegionView {
 
     NavigableMessageDialog {
         id: leaveDialog
+        title: queue.ready ? qsTr("Пропустить слот") : qsTr("Покинуть очередь")
         standardButtons: Dialog.Yes | Dialog.No
         text: queue.ready
               ? qsTr("Пропустить слот? Место перейдёт следующему в очереди.")

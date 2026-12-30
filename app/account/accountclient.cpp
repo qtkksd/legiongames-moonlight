@@ -4,15 +4,20 @@
 #include "devicekey.h"
 #include "vault.h"
 
+#include <QCryptographicHash>
 #include <QJsonDocument>
 #include <QJsonValue>
 #include <QMutex>
 #include <QMutexLocker>
+#include <QSslCertificate>
+#include <QSslConfiguration>
+#include <QSslError>
 #include <QNetworkAccessManager>
 #include <QNetworkCookieJar>
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QUrl>
+#include <QTimer>
 #include <QtDebug>
 
 #ifndef VERSION_STR
@@ -76,6 +81,9 @@ QString defaultMessageForCode(const QString &code)
     if (code == QLatin1String("consent_version_mismatch")) {
         return QStringLiteral("Документы обновились. Подтвердите новую версию.");
     }
+    if (code == QLatin1String("account_deletion_pending")) {
+        return QStringLiteral("Аккаунт ожидает удаления. Восстановите его или дождитесь срока.");
+    }
     if (code == QLatin1String("not_authenticated")) {
         return QStringLiteral("Нужно войти в аккаунт.");
     }
@@ -84,6 +92,12 @@ QString defaultMessageForCode(const QString &code)
     }
     if (code == QLatin1String("vault_unavailable")) {
         return QStringLiteral("Не удалось открыть хранилище ключей. Аккаунт недоступен.");
+    }
+    if (code == QLatin1String("invalid_response")) {
+        return QStringLiteral("Сервер вернул неожиданный ответ. Проверьте адрес API.");
+    }
+    if (code == QLatin1String("unexpected_redirect")) {
+        return QStringLiteral("Сервер перенаправил запрос. Проверьте адрес API.");
     }
     return QStringLiteral("Ошибка запроса. Попробуйте ещё раз.");
 }
@@ -95,10 +109,7 @@ AccountClient::AccountClient(Vault *vault, QObject *parent) :
     m_vault(vault)
 {
     m_nam = new QNetworkAccessManager(this);
-    m_nam->setStrictTransportSecurityEnabled(true);
-    m_nam->setRedirectPolicy(QNetworkRequest::NoLessSafeRedirectPolicy);
-    // setCookieJar() takes ownership; no parent to avoid a double delete.
-    m_nam->setCookieJar(new NoCookieJar(nullptr));
+    configureNetworkManager(m_nam);
 
     connect(m_nam, &QNetworkAccessManager::finished, this,
             [this](QNetworkReply *reply) {
@@ -115,6 +126,40 @@ AccountClient::AccountClient(Vault *vault, QObject *parent) :
 
 AccountClient::~AccountClient() = default;
 
+void AccountClient::configureNetworkManager(QNetworkAccessManager *manager)
+{
+    if (manager == nullptr) {
+        return;
+    }
+
+    manager->setStrictTransportSecurityEnabled(true);
+    // The app API never redirects. Following a legacy 302 would turn a JSON
+    // error into a 200 HTML page and hide the real failure. The same rule
+    // applies to the SSE stream and the lease PIN relay.
+    manager->setRedirectPolicy(QNetworkRequest::ManualRedirectPolicy);
+    // setCookieJar() takes ownership; no parent to avoid a double delete.
+    // The app never carries a web cookie on any transport.
+    manager->setCookieJar(new NoCookieJar(nullptr));
+
+#if QT_VERSION >= QT_VERSION_CHECK(5, 4, 0)
+    QObject::connect(manager, &QNetworkAccessManager::sslErrors, manager,
+            [](QNetworkReply *reply, const QList<QSslError> &errors) {
+                const QSslCertificate certificate =
+                    reply->sslConfiguration().peerCertificate();
+                const QByteArray digest =
+                    certificate.digest(QCryptographicHash::Sha256);
+                if (AccountClient::isPinnedCertificate(digest)) {
+                    reply->ignoreSslErrors(errors);
+                }
+                else {
+                    qWarning() << "TLS: rejected an unpinned server certificate";
+                }
+            });
+#else
+    Q_UNUSED(manager);
+#endif
+}
+
 QString AccountClient::apiBaseUrl()
 {
     // Allow a staging/local Django during testing without rebuilding the app.
@@ -130,7 +175,11 @@ QString AccountClient::apiBaseUrl()
         }
         return base;
     }
+#ifdef LG_STAGING_BUILD
+    return QStringLiteral("https://django-stg.legiongames.cell/app/v1");
+#else
     return QStringLiteral("https://legiongames.ru/app/v1");
+#endif
 }
 
 QUrl AccountClient::apiUrl(const QString &path)
@@ -140,6 +189,58 @@ QUrl AccountClient::apiUrl(const QString &path)
         suffix.prepend(QLatin1Char('/'));
     }
     return QUrl(apiBaseUrl() + suffix);
+}
+
+QUrl AccountClient::apiOriginUrl(const QString &path)
+{
+    const QUrl base(apiBaseUrl());
+    QUrl url;
+    url.setScheme(base.scheme());
+    url.setHost(base.host());
+    if (base.port() != -1) {
+        url.setPort(base.port());
+    }
+    QString suffix = path.trimmed();
+    if (!suffix.startsWith(QLatin1Char('/'))) {
+        suffix.prepend(QLatin1Char('/'));
+    }
+    url.setPath(suffix);
+    return url;
+}
+
+bool AccountClient::isTerminalAuthError(const QString &code)
+{
+    return code == QLatin1String("session_expired") ||
+           code == QLatin1String("session_revoked") ||
+           code == QLatin1String("not_authenticated");
+}
+
+bool AccountClient::isPinnedCertificate(const QByteArray &digest)
+{
+#ifdef LG_STAGING_BUILD
+    const QByteArray pins[] = {
+        QByteArray::fromHex("c9a383ecbca6e717e617f2f7053716b575cff567459b2d7d11f4ea622e654805"),
+    };
+#else
+    const QByteArray pins[] = {
+        QByteArray::fromHex("5fb3ae1b4788c3da5ee752e78f83ddd9ff99da54b2d412b854c64c1274b2e150"),
+    };
+#endif
+    for (const QByteArray &pin : pins) {
+        if (!pin.isEmpty() && digest == pin) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool AccountClient::isRetryableRequest(const QByteArray &method, bool networkError,
+                                       int httpStatus)
+{
+    // Reads may be retried automatically. Mutations must use the same
+    // client request id and are never marked retryable here.
+    return method == QByteArrayLiteral("GET") &&
+            (networkError || httpStatus == 429 || httpStatus >= 500);
 }
 
 QString AccountClient::clientVersion()
@@ -234,6 +335,9 @@ void AccountClient::setTokens(const QByteArray &accessToken, const QByteArray &r
 
 void AccountClient::clearTokens()
 {
+    // Any in-flight refresh now belongs to a previous session and must not be
+    // able to restore tokens after a sign-out.
+    ++m_tokenEpoch;
     m_accessToken.clear();
     m_refreshToken.clear();
     m_accessExpiresAt = QDateTime();
@@ -293,20 +397,44 @@ QByteArray AccountClient::loadStoredRefreshToken(QDateTime *expiresAt)
 
     bool ok = false;
     const QByteArray blob = m_vault->load(QString::fromLatin1(kRefreshTokenVaultKey), &ok);
-    if (!ok) {
-        return QByteArray();
+
+    auto readRecord = [](const QByteArray &data, QByteArray *token, QDateTime *expiry) {
+        *token = QByteArray();
+        *expiry = QDateTime();
+        const QJsonObject record = QJsonDocument::fromJson(data).object();
+        *token = record.value(QStringLiteral("token")).toString().toUtf8();
+        QDateTime value = QDateTime::fromString(
+            record.value(QStringLiteral("expires_at")).toString(), Qt::ISODate);
+        if (value.isValid()) {
+            value = value.toUTC();
+        }
+        *expiry = value;
+    };
+
+    QByteArray token;
+    QDateTime expiry;
+    if (ok) {
+        readRecord(blob, &token, &expiry);
     }
 
-    const QJsonObject record = QJsonDocument::fromJson(blob).object();
-    const QByteArray token = record.value(QStringLiteral("token")).toString().toUtf8();
+    if (token.isEmpty()) {
+        // The encrypted primary blob may decrypt but contain invalid JSON.
+        // Recover the rotating token from the encrypted backup.
+        bool backupOk = false;
+        const QByteArray backup = m_vault->load(
+            QString::fromLatin1(kRefreshTokenVaultKey) + QStringLiteral(".bak"),
+            &backupOk);
+        if (backupOk) {
+            readRecord(backup, &token, &expiry);
+            if (!token.isEmpty()) {
+                m_vault->save(QString::fromLatin1(kRefreshTokenVaultKey), backup);
+                qWarning() << "Account: recovered refresh token from backup";
+            }
+        }
+    }
+
     if (token.isEmpty()) {
         return QByteArray();
-    }
-
-    QDateTime expiry = QDateTime::fromString(
-        record.value(QStringLiteral("expires_at")).toString(), Qt::ISODate);
-    if (expiry.isValid()) {
-        expiry = expiry.toUTC();
     }
 
     if (expiry.isValid() && expiry <= QDateTime::currentDateTimeUtc()) {
@@ -483,6 +611,19 @@ void AccountClient::startRequest(const Pending &pending)
         request, pending.method.toUtf8(),
         pending.body.isEmpty() ? QByteArray() : pending.body);
 
+    // Qt 5.14 (SteamLink) has no QNetworkRequest transfer timeout. Keep the
+    // same bounded behavior on every target so one stalled request cannot block
+    // refresh waiters and the whole account UI indefinitely.
+    QTimer *timeout = new QTimer(reply);
+    timeout->setSingleShot(true);
+    timeout->setInterval(20000);
+    connect(timeout, &QTimer::timeout, reply, [reply]() {
+        if (reply->isRunning()) {
+            reply->abort();
+        }
+    });
+    timeout->start();
+
     m_pending.insert(reply, pending);
 }
 
@@ -496,12 +637,21 @@ ApiResult AccountClient::parseResponse(const QByteArray &payload, int httpStatus
 
     QJsonParseError parseError;
     const QJsonDocument document = QJsonDocument::fromJson(payload, &parseError);
-    if (document.isObject()) {
+    const bool isObject = document.isObject();
+    if (isObject) {
         result.json = document.object();
     }
 
     result.requestId = result.json.value(QStringLiteral("request_id")).toString();
     result.ok = !transportFailure && httpStatus >= 200 && httpStatus < 300;
+
+    if (result.ok && !isObject) {
+        // A 2xx that is not a JSON object is not an app API response. Treat it
+        // as a protocol error instead of letting empty fields reach the UI.
+        result.ok = false;
+        result.errorCode = QStringLiteral("invalid_response");
+        result.message = QStringLiteral("Сервер вернул неожиданный ответ. Проверьте адрес API.");
+    }
 
     if (!result.ok) {
         const QJsonValue errorValue = result.json.value(QStringLiteral("error"));
@@ -554,6 +704,13 @@ ApiResult AccountClient::parseResponse(const QByteArray &payload, int httpStatus
                 case 409:
                     result.errorCode = QStringLiteral("conflict");
                     break;
+                case 301:
+                case 302:
+                case 303:
+                case 307:
+                case 308:
+                    result.errorCode = QStringLiteral("unexpected_redirect");
+                    break;
                 case 410:
                     result.errorCode = QStringLiteral("handoff_expired");
                     break;
@@ -574,6 +731,9 @@ ApiResult AccountClient::parseResponse(const QByteArray &payload, int httpStatus
         }
     }
 
+    if (result.retryAfterSeconds <= 0) {
+        result.retryAfterSeconds = result.json.value(QStringLiteral("retry_after")).toInt();
+    }
     return result;
 }
 
@@ -582,15 +742,18 @@ void AccountClient::handleReply(QNetworkReply *reply, const Pending &pending)
     const QVariant statusAttribute =
         reply->attribute(QNetworkRequest::HttpStatusCodeAttribute);
     const int httpStatus = statusAttribute.toInt();
+    const QByteArray retryAfterHeader = reply->rawHeader("Retry-After").trimmed();
+
     const QByteArray payload = reply->readAll();
     const bool transportFailure =
         reply->error() != QNetworkReply::NoError && !statusAttribute.isValid();
-    const QString transportErrorCode =
-        transportFailure
-            ? (reply->error() == QNetworkReply::OperationCanceledError
-                   ? QStringLiteral("timeout")
-                   : QStringLiteral("network_error"))
-            : QString();
+    QString transportErrorCode;
+    if (transportFailure) {
+        transportErrorCode =
+            reply->error() == QNetworkReply::OperationCanceledError
+                ? QStringLiteral("timeout")
+                : QStringLiteral("network_error");
+    }
 
     ApiResult result = parseResponse(payload, httpStatus, transportFailure,
                                      transportErrorCode);
@@ -599,9 +762,40 @@ void AccountClient::handleReply(QNetworkReply *reply, const Pending &pending)
         result.requestId = result.json.value(QStringLiteral("request_id")).toString();
     }
 
+    if (!retryAfterHeader.isEmpty()) {
+        bool ok = false;
+        const int seconds = retryAfterHeader.toInt(&ok);
+        if (ok && seconds > 0) {
+            result.retryAfterSeconds = seconds;
+        }
+    }
+
+    // Reads are safe to retry on transport/5xx/429 failures. Mutations are
+    // deliberately never marked retryable here; their caller must reuse the
+    // same client request id.
+    result.retryable = isRetryableRequest(pending.method.toUtf8(),
+                                          result.networkError, result.httpStatus);
+
     reply->deleteLater();
 
     if (pending.isRefresh) {
+        if (pending.tokenEpoch != m_tokenEpoch ||
+                pending.refreshGeneration != m_refreshGeneration) {
+            // The tokens were cleared (sign-out) or a newer refresh replaced
+            // this one. A slow reply must not restore a dead session.
+            if (pending.refreshGeneration == m_refreshGeneration) {
+                m_refreshing = false;
+                QList<std::function<void(bool)>> waiters;
+                waiters.swap(m_refreshWaiters);
+                for (const auto &waiter : waiters) {
+                    if (waiter) {
+                        waiter(false);
+                    }
+                }
+            }
+            return;
+        }
+
         if (result.ok) {
             const QByteArray access =
                 result.json.value(QStringLiteral("access_token")).toString().toUtf8();
@@ -684,6 +878,8 @@ void AccountClient::doRefresh()
     pending.authenticated = true;
     pending.tokenKind = TokenKind::Refresh;
     pending.isRefresh = true;
+    pending.tokenEpoch = m_tokenEpoch;
+    pending.refreshGeneration = ++m_refreshGeneration;
     pending.requestId = CryptoUtil::randomUuid();
     // The refresh response is consumed here, not by a caller.
     pending.callback = nullptr;

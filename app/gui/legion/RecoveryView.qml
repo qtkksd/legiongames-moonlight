@@ -45,6 +45,8 @@ LegionView {
                                             ? ageNotice
                                             : qsTr("Сервис предназначен для лиц старше 18 лет.")
 
+    Component.onCompleted: pageScroll = recoveryFlickable
+
     function activate() {
         handleField.forceActiveFocus()
         clearError()
@@ -106,18 +108,25 @@ LegionView {
     }
 
     Flickable {
+        id: recoveryFlickable
         anchors.fill: parent
         anchors.margins: Theme.spaceXl
         contentWidth: width
         contentHeight: panel.height
         clip: true
         boundsBehavior: Flickable.OvershootBounds
-        ScrollBar.vertical: ScrollBar {}
+        ScrollBar.vertical: LegionScrollBar {
+            parent: recoveryFlickable
+            x: recoveryFlickable.mirrored ? 0 : recoveryFlickable.width - width
+            y: 0
+            height: recoveryFlickable.height
+        }
 
         NeonFrame {
             id: panel
-            width: Math.min(parent.width, 860)
+            width: Math.min(parent.width - Theme.scrollbarGutter, 860)
             anchors.horizontalCenter: parent.horizontalCenter
+            anchors.horizontalCenterOffset: -Theme.scrollbarGutter / 2
             height: column.implicitHeight + Theme.spaceXxl * 2
             highlighted: true
             flicker: true
@@ -135,7 +144,7 @@ LegionView {
                         Layout.fillWidth: true
                         text: qsTr("Восстановление доступа")
                         color: Theme.accent
-                        font.pointSize: Theme.fontTitle + 2
+                        font.pointSize: Theme.fontTitle
                         font.bold: true
                     }
 
@@ -151,7 +160,7 @@ LegionView {
                     Layout.fillWidth: true
                     text: qsTr("Введите имя аккаунта и восемь слов из набора")
                     color: Theme.text
-                    font.pointSize: Theme.fontHero + 4
+                    font.pointSize: Theme.fontHero
                     font.bold: true
                     wrapMode: Text.Wrap
                 }
@@ -161,7 +170,7 @@ LegionView {
                     text: qsTr("На этом компьютере будет создан новый ключ, а старое устройство " +
                                "отозвано. Слова не отправляются на сервер в открытом виде.")
                     color: Theme.textMuted
-                    font.pointSize: Theme.fontBody + 3
+                    font.pointSize: Theme.fontSubtitle
                     wrapMode: Text.Wrap
                 }
 
@@ -172,7 +181,7 @@ LegionView {
                     Label {
                         text: qsTr("Имя аккаунта")
                         color: Theme.textMuted
-                        font.pointSize: Theme.fontSmall + 2
+                        font.pointSize: Theme.fontBody
                     }
 
                     TextField {
@@ -180,7 +189,7 @@ LegionView {
                         Layout.fillWidth: true
                         placeholderText: "lg-..."
                         text: recovery.handleInput
-                        font.pointSize: Theme.fontBody + 2
+                        font.pointSize: Theme.fontSubtitle
                         onTextChanged: recovery.handleInput = text
                         Keys.onReturnPressed: recovery.focusFirst()
                     }
@@ -190,7 +199,7 @@ LegionView {
                     Layout.fillWidth: true
                     text: qsTr("Восемь слов")
                     color: Theme.textMuted
-                    font.pointSize: Theme.fontSmall + 2
+                    font.pointSize: Theme.fontBody
                 }
 
                 GridLayout {
@@ -206,7 +215,7 @@ LegionView {
                             Layout.fillWidth: true
                             placeholderText: qsTr("Слово %1").arg(index + 1)
                             text: recovery.wordInputs[index]
-                            font.pointSize: Theme.fontBody + 2
+                            font.pointSize: Theme.fontSubtitle
                             onTextChanged: recovery.setWord(index, text)
                             Keys.onReturnPressed: recovery.submit()
                             Keys.onEnterPressed: recovery.submit()
@@ -221,14 +230,14 @@ LegionView {
                     Label {
                         text: qsTr("Имя этого компьютера")
                         color: Theme.textMuted
-                        font.pointSize: Theme.fontSmall + 2
+                        font.pointSize: Theme.fontBody
                     }
 
                     TextField {
                         Layout.fillWidth: true
                         maximumLength: 32
                         text: recovery.deviceLabel
-                        font.pointSize: Theme.fontBody + 2
+                        font.pointSize: Theme.fontSubtitle
                         onTextChanged: recovery.deviceLabel = text
                     }
                 }
@@ -251,7 +260,7 @@ LegionView {
                         text: qsTr("Я принимаю <a href=\"%1\">пользовательское соглашение</a>.")
                                   .arg(recovery.agreementDocUrl)
                         color: Theme.text
-                        font.pointSize: Theme.fontBody + 3
+                        font.pointSize: Theme.fontSubtitle
                         wrapMode: Text.Wrap
                         onLinkActivated: recovery.openUrl(link)
                     }
@@ -266,28 +275,39 @@ LegionView {
                         Layout.alignment: Qt.AlignTop
                         checked: recovery.pdnChecked
                         onToggled: recovery.pdnChecked = checked
-                        Accessible.name: qsTr("Я принимаю политику обработки ПДн и даю согласие на обработку")
+                        Accessible.name: qsTr("Я даю согласие на обработку персональных данных")
                     }
 
                     Text {
                         Layout.fillWidth: true
                         textFormat: Text.RichText
-                        text: qsTr("Я принимаю <a href=\"%1\">политику обработки ПДн</a> " +
-                                   "и даю <a href=\"%2\">согласие на обработку</a>.")
-                                  .arg(recovery.policyDocUrl)
+                        text: qsTr("Я даю <a href=\"%1\">согласие на обработку персональных данных</a>.")
                                   .arg(recovery.consentDocUrl)
                         color: Theme.text
-                        font.pointSize: Theme.fontBody + 3
+                        font.pointSize: Theme.fontSubtitle
                         wrapMode: Text.Wrap
                         onLinkActivated: recovery.openUrl(link)
                     }
+                }
+
+                // The Policy is information, not a third consent document.
+                Text {
+                    Layout.fillWidth: true
+                    textFormat: Text.RichText
+                    text: qsTr("<a href=\"%1\">Политика обработки персональных данных</a> — " +
+                               "информационный документ, отдельного согласия не требует.")
+                              .arg(recovery.policyDocUrl)
+                    color: Theme.textMuted
+                    font.pointSize: Theme.fontBody
+                    wrapMode: Text.Wrap
+                    onLinkActivated: recovery.openUrl(link)
                 }
 
                 Label {
                     Layout.fillWidth: true
                     text: recovery.ageNoticeText
                     color: Theme.textMuted
-                    font.pointSize: Theme.fontSmall + 2
+                    font.pointSize: Theme.fontBody
                     wrapMode: Text.Wrap
                 }
 
@@ -305,7 +325,8 @@ LegionView {
 
                 ErrorBanner {
                     Layout.fillWidth: true
-                    visible: recovery.hasError
+                    visible: recovery.hasInlineError
+                    tone: recovery.errorTone
                     text: recovery.errorText
                     detail: recovery.serverError
                     canRetry: true
@@ -328,7 +349,7 @@ LegionView {
                         visible: recovery.submitting || recovery.serverBusy
                         text: qsTr("Проверяем слова и создаём ключ…")
                         color: Theme.textMuted
-                        font.pointSize: Theme.fontSmall + 2
+                        font.pointSize: Theme.fontBody
                     }
 
                     Item { Layout.fillWidth: true }

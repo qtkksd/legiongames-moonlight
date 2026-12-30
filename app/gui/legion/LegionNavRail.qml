@@ -3,7 +3,9 @@ import QtQuick.Controls 2.2
 
 import "Theme.js" as Theme
 
-// Persistent section rail: Главная, Клубы, Кошелёк, Аккаунт, Настройки.
+// Persistent section rail: Главная, Сессии, Компьютеры, Клубы, Кошелёк,
+// Аккаунт, Настройки. QA is appended only in staging builds. Streaming
+// preferences live inside Settings.
 //
 // Badges only report server state (active session, queue position), never a
 // client-side guess. Focus enters with Menu and leaves with Right/Escape so the
@@ -16,6 +18,7 @@ Rectangle {
     property bool queueReady: false
     property bool sessionActive: false
     property string handle: ""
+    property bool qaEnabled: false
 
     signal navigate(string key)
     signal contentRequested()
@@ -44,13 +47,21 @@ Rectangle {
 
         Repeater {
             id: navItems
-            model: [
-                { key: "home", title: qsTr("Главная") },
-                { key: "clubs", title: qsTr("Клубы") },
-                { key: "wallet", title: qsTr("Кошелёк") },
-                { key: "account", title: qsTr("Аккаунт") },
-                { key: "settings", title: qsTr("Настройки") }
-            ]
+            model: {
+                var items = [
+                    { key: "home", title: qsTr("Главная") },
+                    { key: "sessions", title: qsTr("Сессии") },
+                    { key: "computers", title: qsTr("Компьютеры") },
+                    { key: "clubs", title: qsTr("Клубы") },
+                    { key: "wallet", title: qsTr("Кошелёк") },
+                    { key: "account", title: qsTr("Аккаунт") },
+                    { key: "settings", title: qsTr("Настройки") }
+                ]
+                if (rail.qaEnabled) {
+                    items.push({ key: "qa", title: qsTr("QA") })
+                }
+                return items
+            }
 
             delegate: Item {
                 id: entry
@@ -112,25 +123,12 @@ Rectangle {
                     tone: (modelData.key === "clubs" && rail.queueReady) ? "accent" : "neutral"
                 }
 
-                Rectangle {
-                    anchors.fill: parent
-                    anchors.margins: 2
-                    radius: Theme.radiusS + 2
-                    color: "transparent"
-                    border.width: 3
-                    border.color: Theme.focus
-                    visible: entry.activeFocus
-                }
-
                 MouseArea {
                     id: entryMouse
                     anchors.fill: parent
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: {
-                        entry.forceActiveFocus()
-                        rail.navigate(modelData.key)
-                    }
+                    onClicked: rail.navigate(modelData.key)
                 }
 
                 Keys.onUpPressed: rail.moveFocus(index - 1)

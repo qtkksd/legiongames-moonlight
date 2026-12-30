@@ -23,6 +23,14 @@ var textOnAccent = "#ffffff"
 var accent = "#c92a2a"
 var accentHover = "#a01f1f"
 var accentPressed = "#8f1c1c"
+
+// Scrollbar: a thin, always-visible rail. The gutter is reserved by
+// ScrollView.rightPadding / Flickable margins so cards never sit under it.
+var scrollbarWidth = 10
+var scrollbarGap = 5
+var scrollbarGutter = scrollbarWidth + scrollbarGap
+var scrollbarThumb = "#5a5a63"
+var scrollbarThumbHover = accent
 var success = "#7fd18b"
 var warning = "#f0a500"
 var error = "#ff6b6b"
@@ -46,9 +54,60 @@ var fontCaption = 9
 var fontSmall = 10
 var fontBody = 12
 var fontSubtitle = 14
+var fontLarge = 16
 var fontTitle = 18
 var fontHeader = 24
 var fontHero = 30
+var fontDisplay = 40
+var fontIcon = 44
+
+// Maximum width of the product content column on wide desktop windows. The
+// shell centers the page inside the remaining space; the rail stays fixed.
+var contentMaxWidth = 1240
+
+// Semantic aliases: use these in page/card code so a future scale change does
+// not require touching every view.
+var fontCardTitle = fontSubtitle
+var fontSectionTitle = fontTitle
+var fontPageTitle = fontHeader
+
+// Notification accents. The border and the short title/icon carry the tone;
+// body copy stays readable instead of turning red/green.
+function noticeColor(tone) {
+    if (tone === "success") {
+        return success
+    }
+    if (tone === "warning") {
+        return warning
+    }
+    if (tone === "info") {
+        return textMuted
+    }
+    return error
+}
+
+function noticeBackground(tone) {
+    if (tone === "success") {
+        return "#12251a"
+    }
+    if (tone === "warning") {
+        return "#2a2110"
+    }
+    if (tone === "info") {
+        return "#1a1a1a"
+    }
+    return "#221414"
+}
+
+function noticeIcon(tone) {
+    if (tone === "success") {
+        return "✓"
+    }
+    if (tone === "info") {
+        return "i"
+    }
+    return "!"
+}
 
 // Catalog data older than this many seconds disables start and payment.
 var staleSeconds = 600
@@ -134,8 +193,14 @@ function ageSeconds(value) {
 }
 
 function isStale(value) {
-    var age = ageSeconds(value)
-    if (age < 0) {
+    var date = parseDate(value)
+    if (date === null) {
+        return true
+    }
+    var age = (new Date().getTime() - date.getTime()) / 1000
+    // A small negative age is clock skew between the PC and the server, not
+    // stale data. Only reject timestamps far in the future.
+    if (age < -300) {
         return true
     }
     return age > staleSeconds
@@ -173,6 +238,18 @@ function dateTimeText(value) {
     }
     return pad2(date.getDate()) + "." + pad2(date.getMonth() + 1) + ", " +
            pad2(date.getHours()) + ":" + pad2(date.getMinutes())
+}
+
+function dateText(value) {
+    var date = parseDate(value)
+    if (date === null) {
+        return "—"
+    }
+    return pad2(date.getDate()) + "." + pad2(date.getMonth() + 1)
+}
+
+function timeRangeText(start, end) {
+    return timeText(start) + " – " + timeText(end)
 }
 
 function plural(count, one, few, many) {

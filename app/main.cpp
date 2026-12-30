@@ -8,6 +8,7 @@
 #include <QNetworkProxyFactory>
 #include <QPalette>
 #include <QFont>
+#include <QFontDatabase>
 #include <QCursor>
 #include <QElapsedTimer>
 #include <QTemporaryFile>
@@ -51,7 +52,9 @@
 #include "gui/appmodel.h"
 #include "backend/autoupdatechecker.h"
 #include "backend/computermanager.h"
+#include "backend/notificationsound.h"
 #include "backend/systemproperties.h"
+#include "backend/streamlauncher.h"
 #include "streaming/session.h"
 #include "settings/streamingpreferences.h"
 #include "gui/sdlgamepadkeynavigation.h"
@@ -431,7 +434,13 @@ int main(int argc, char *argv[])
     // it is critical that these be called before Path::initialize().
     QCoreApplication::setOrganizationName("Moonlight Game Streaming Project");
     QCoreApplication::setOrganizationDomain("moonlight-stream.com");
+#ifdef LG_STAGING_BUILD
+    // Keep the staging account, vault and refresh token out of the production
+    // Moonlight profile on the same Windows user.
+    QCoreApplication::setApplicationName("MoonlightStg");
+#else
     QCoreApplication::setApplicationName("Moonlight");
+#endif
 
     if (QFile(QDir::currentPath() + "/portable.dat").exists()) {
         QSettings::setDefaultFormat(QSettings::IniFormat);
@@ -755,6 +764,25 @@ int main(int argc, char *argv[])
 
     QGuiApplication app(argc, argv);
 
+    const int manropeFontId =
+        QFontDatabase::addApplicationFont(QStringLiteral(":/res/fonts/Manrope-Regular.ttf"));
+    QFontDatabase::addApplicationFont(QStringLiteral(":/res/fonts/Manrope-SemiBold.ttf"));
+    QFontDatabase::addApplicationFont(QStringLiteral(":/res/fonts/Manrope-Bold.ttf"));
+    if (manropeFontId >= 0 &&
+            QFontDatabase::applicationFontFamilies(manropeFontId)
+                .contains(QStringLiteral("Manrope"))) {
+        QFont appFont(QStringLiteral("Manrope"));
+        const int pointSize = QGuiApplication::font().pointSize();
+        if (pointSize > 0) {
+            appFont.setPointSize(pointSize);
+        }
+        QGuiApplication::setFont(appFont);
+    }
+
+#ifdef LG_STAGING_BUILD
+    QGuiApplication::setApplicationDisplayName(QString::fromUtf8("ЛЕГИОН ИГР stg"));
+#endif
+
 #ifdef Q_OS_UNIX
     // Register signal handlers to arbitrate between SDL and Qt.
     // NB: This has to be done after the QGuiApplication is constructed to
@@ -802,6 +830,7 @@ int main(int argc, char *argv[])
     QStringList appArguments = app.arguments();
     const bool deepLinkLaunch = DeepLink::isDeepLinkLaunch(appArguments);
     const QString launchPaymentId = DeepLink::paymentIdFromArguments(appArguments);
+    const QString launchReferralCode = DeepLink::referralCodeFromArguments(appArguments);
 
     if (deepLinkLaunch) {
         QStringList filtered;
@@ -823,6 +852,12 @@ int main(int argc, char *argv[])
     if (!launchPaymentId.isEmpty()) {
         if (deepLink.forwardToPrimary(DeepLink::canonicalPaymentUrl(launchPaymentId))) {
             qInfo() << "Forwarded the payment deep link to the running instance";
+            return 0;
+        }
+    }
+    else if (!launchReferralCode.isEmpty()) {
+        if (deepLink.forwardToPrimary(DeepLink::canonicalReferralUrl(launchReferralCode))) {
+            qInfo() << "Forwarded the referral deep link to the running instance";
             return 0;
         }
     }
@@ -958,6 +993,7 @@ int main(int argc, char *argv[])
     qmlRegisterType<ComputerModel>("ComputerModel", 1, 0, "ComputerModel");
     qmlRegisterType<AppModel>("AppModel", 1, 0, "AppModel");
     qmlRegisterUncreatableType<Session>("Session", 1, 0, "Session", "Session cannot be created from QML");
+    qRegisterMetaType<Session*>("Session*");
     qmlRegisterSingletonType<ComputerManager>("ComputerManager", 1, 0,
                                               "ComputerManager",
                                               [](QQmlEngine* qmlEngine, QJSEngine*) -> QObject* {
@@ -1011,8 +1047,10 @@ int main(int argc, char *argv[])
     // QML objects that reference it; the context property is set as soon as
     // the engine exists, before load().
     LegionApi legionApi;
+    NotificationSound notificationSound;
     QQmlApplicationEngine engine;
     engine.rootContext()->setContextProperty("legionApi", &legionApi);
+    engine.rootContext()->setContextProperty("notificationSound", &notificationSound);
 
     QString initialView;
     bool hasGUI = true;
@@ -1065,10 +1103,18 @@ int main(int argc, char *argv[])
     if (hasGUI) {
         legionApi.initialize();
 
+        // Quit hook: flush a bounded lease stop and let QML tear the NetBird
+        // session profile down. Connected before the QML singleton is created,
+        // so it runs before ComputerManager::handleAboutToQuit().
+        QObject::connect(&app, &QCoreApplication::aboutToQuit, &legionApi,
+                         &LegionApi::shutdownForQuit);
+
         // Listen for forwarded payment deep links. Owning this socket does not
         // make normal launches single-instance.
         QObject::connect(&deepLink, &DeepLink::paymentUrlReceived, &legionApi,
                          &LegionApi::notifyPaymentReturn);
+        QObject::connect(&deepLink, &DeepLink::referralCodeReceived, &legionApi,
+                         &LegionApi::notifyReferralCode);
         if (!deepLink.startPrimary()) {
             qInfo() << "Another Moonlight instance owns the deep-link socket";
         }
@@ -1078,9 +1124,26 @@ int main(int argc, char *argv[])
             // usable, and it only triggers a status poll, never a credit.
             legionApi.notifyPaymentReturn(launchPaymentId);
         }
+        if (!launchReferralCode.isEmpty()) {
+            // Pre-fills onboarding only; it creates nothing before the signed
+            // registration request.
+            legionApi.notifyReferralCode(launchReferralCode);
+        }
 
+#ifdef LG_STAGING_BUILD
+        engine.rootContext()->setContextProperty("lgStagingBuild", true);
+#else
+        engine.rootContext()->setContextProperty("lgStagingBuild", false);
+#endif
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+        engine.rootContext()->setContextProperty("lgQt6", true);
+#else
+        engine.rootContext()->setContextProperty("lgQt6", false);
+#endif
         engine.rootContext()->setContextProperty("initialView", initialView);
         engine.rootContext()->setContextProperty("runConfigChecks", commandLineParserResult == GlobalCommandLineParser::NormalStartRequested);
+        auto streamLauncher = new StreamLauncher(&app);
+        engine.rootContext()->setContextProperty("streamLauncher", streamLauncher);
 
         // Load the main.qml file
         engine.load(QUrl(QStringLiteral("qrc:/gui/main.qml")));

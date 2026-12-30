@@ -10,6 +10,7 @@ LegionView {
     id: detail
 
     property var club: null
+    property string detailUpdatedAt: ""
     property bool starting: false
     property bool joining: false
 
@@ -33,12 +34,18 @@ LegionView {
         return qsTr("Клуб")
     }
 
+    readonly property var specRows: club ? Api.specRows(club.specs) : []
+    readonly property string specSummary: club ? Api.specSummary(club.specs, 3) : ""
+
     readonly property string updatedAt: {
-        if (club && club.updated_at) {
-            return club.updated_at
+        if (detailUpdatedAt.length > 0) {
+            return detailUpdatedAt
         }
         if (shell && shell.catalogAt) {
             return shell.catalogAt
+        }
+        if (club && club.updated_at) {
+            return club.updated_at
         }
         return catalogUpdatedAt
     }
@@ -47,29 +54,83 @@ LegionView {
     readonly property bool open: Api.isClubOpen(club)
     readonly property int freeUnits: club ? Number(club.free_units || 0) : 0
     readonly property var balance: shell ? shell.balanceFor(clubId) : 0
-    readonly property bool hasFunds: Number(balance) > 0
-    readonly property bool canPlay: open && freeUnits > 0 && !stale && hasFunds &&
+    readonly property real money: Number(balance || 0)
+    readonly property real minutePrice: club ? Number(club.price_per_minute || 0) : 0
+    readonly property bool enoughForMinute: money > 0 &&
+                                            (minutePrice <= 0 || money >= minutePrice)
+    readonly property bool hasFunds: money > 0
+    readonly property bool canPlay: open && freeUnits > 0 && !stale && enoughForMinute &&
                                     !starting && !serverBusy
-    readonly property bool canQueue: open && !stale && hasFunds && !joining && !serverBusy
+    readonly property bool canQueue: open && freeUnits <= 0 && !stale && hasFunds &&
+                                     !joining && !serverBusy
     readonly property string blockedReason: club ? Api.traceReason(club, stale, balance) : ""
+
+    // The primary button is either "play", "queue" or "top up". Only the
+    // first two actions have a policy gate; a top-up must remain available
+    // even when the club is closed or the data is stale. Disabling the button
+    // when its own gate rejects the click removes the silent no-op: the
+    // reason is already shown in `blockedReason` above it.
+    readonly property bool primaryIsStart: freeUnits > 0 && enoughForMinute
+    readonly property bool primaryIsQueue: freeUnits <= 0 && hasFunds
+    readonly property bool primaryBlocked: (primaryIsStart && !canPlay) ||
+                                           (primaryIsQueue && !canQueue)
 
     function activate() {
         starting = false
         joining = false
+        detailUpdatedAt = ""
         if (shell && params && params.clubId !== undefined) {
             var cached = shell.clubById(params.clubId)
             if (cached) {
                 club = cached
             }
         }
-        if (params && params.slug) {
-            Api.getClub(api, params.slug)
+
+        var slug = params && params.slug ? String(params.slug) : ""
+        if (slug.length === 0 && club && club.slug) {
+            slug = String(club.slug)
+        }
+        if (slug.length > 0) {
+            if (shell) {
+                var cachedAt = shell.clubFetchedAtMs(slug)
+                if (cachedAt > 0) {
+                    detailUpdatedAt = new Date(cachedAt).toISOString()
+                }
+                // Render the cached club immediately. This only sends a
+                // request when the club is missing or the TTL has expired.
+                shell.refreshClub(slug, false)
+            }
+            else {
+                Api.getClub(api, slug)
+            }
         }
         if (shell) {
-            shell.refreshWallet()
+            shell.refreshWalletIfStale()
             if (shell.catalog.length === 0) {
                 shell.loadCatalog(false)
             }
+        }
+    }
+
+    // Single revalidation path for the per-minute timer, the "Обновить"
+    // button and the stale banner. The slug comes from the route first and
+    // from the already rendered club second, because the page can be opened
+    // with only `clubId` (the payment return button) and still has to
+    // revalidate the club it shows.
+    function refreshDetail() {
+        var slug = params && params.slug ? String(params.slug) : ""
+        if (slug.length === 0 && club && club.slug) {
+            slug = String(club.slug)
+        }
+        if (slug.length === 0) {
+            return
+        }
+        if (shell) {
+            shell.refreshClub(slug, true)
+            shell.refreshWallet(false)
+        }
+        else {
+            Api.getClub(api, slug)
         }
     }
 
@@ -78,22 +139,64 @@ LegionView {
     }
 
     function startSession() {
+        if (starting || serverBusy) {
+            return
+        }
         if (!canPlay) {
+            showError("client_blocked",
+                      blockedReason.length > 0 ? blockedReason
+                                               : qsTr("Игра сейчас недоступна."),
+                      "session_start")
             return
         }
         clearError()
-        starting = true
-        if (!Api.startSession(api, clubId)) {
-            starting = false
-            showError("offline", "")
+        // There is no separate pre-play page. The detailed session page owns
+        // the selected-club state, shows the balance and expected time, and
+        // calls POST /sessions only when the user starts the session, so no
+        // PC is claimed before that confirmation.
+        detail.go("qrc:/gui/legion/SessionView.qml", {
+            clubId: clubId,
+            name: clubName
+        })
+    }
+
+    // An open queue entry for this club already exists (another window, a
+    // retried join or a promotion). Reuse it instead of sending a second
+    // join request that the server would reject.
+    function queueEntryForClub() {
+        if (!shell || !shell.queueEntry) {
+            return null
         }
+        var entry = shell.queueEntry
+        var entryStatus = String(entry.status || "")
+        if (entryStatus !== "waiting" && entryStatus !== "notified") {
+            return null
+        }
+        if (entry.club_id === undefined || entry.club_id === null) {
+            return null
+        }
+        if (String(entry.club_id) !== String(clubId)) {
+            return null
+        }
+        return entry
     }
 
     function joinQueue() {
+        if (joining || serverBusy) {
+            return
+        }
         if (!canQueue) {
+            showError("client_blocked",
+                      blockedReason.length > 0 ? blockedReason
+                                               : qsTr("Очередь сейчас недоступна."),
+                      "queue_join")
             return
         }
         clearError()
+        if (queueEntryForClub() !== null) {
+            detail.go("qrc:/gui/legion/QueueView.qml", { clubId: clubId })
+            return
+        }
         joining = true
         if (!Api.joinQueue(api, clubId)) {
             joining = false
@@ -107,25 +210,70 @@ LegionView {
 
         function onResponse(op, data) {
             if (op === "club") {
-                detail.club = Api.clubOf(data)
-            }
-            else if (op === "session_start") {
-                detail.starting = false
-                detail.go("qrc:/gui/legion/SessionView.qml", {})
+                var updatedClub = Api.clubOf(data)
+                if (updatedClub) {
+                    // Ignore a response for a club the user has already left.
+                    if (detail.club && detail.club.id !== undefined &&
+                            String(updatedClub.id) !== String(detail.club.id)) {
+                        return
+                    }
+                    detail.club = updatedClub
+                    detail.detailUpdatedAt = new Date().toISOString()
+                }
             }
             else if (op === "queue_join") {
                 detail.joining = false
-                detail.go("qrc:/gui/legion/QueueView.qml", {})
+                detail.go("qrc:/gui/legion/QueueView.qml", { clubId: detail.clubId })
             }
         }
 
         function onFailed(op, code, message) {
-            if (op === "club" || op === "session_start" || op === "queue_join") {
+            if (op === "club" || op === "queue_join") {
                 detail.starting = false
                 detail.joining = false
+                if (op === "queue_join" && code === "queue_entry_exists") {
+                    // The server already has an open entry for this club.
+                    // Open the queue page for it instead of leaving a banner
+                    // the user cannot act on.
+                    detail.clearError()
+                    detail.go("qrc:/gui/legion/QueueView.qml",
+                              { clubId: detail.clubId })
+                    return
+                }
                 detail.showError(code, message, op)
             }
         }
+    }
+
+    Connections {
+        target: detail.shell
+        ignoreUnknownSignals: true
+
+        function onCatalogChanged() {
+            var synced = detail.shell ? detail.shell.clubById(detail.clubId) : null
+            if (synced) {
+                detail.club = synced
+                if (detail.shell && detail.shell.catalogAt &&
+                        detail.shell.catalogAt > detail.detailUpdatedAt) {
+                    detail.detailUpdatedAt = detail.shell.catalogAt
+                }
+            }
+        }
+    }
+
+    // The shell re-reads the visible page every 10 s, but only from its
+    // `clubs` section and only when it knows the route slug; the detail page
+    // is also reached with `clubId` alone and from the wallet/payment flow,
+    // where that branch is skipped. This page-owned timer forces one detail
+    // revalidation per minute, so it does not depend on the shell's routing
+    // state. It shares refreshDetail() with the manual button.
+    Timer {
+        id: detailRefreshTimer
+        interval: 60000
+        repeat: true
+        running: detail.visible
+        triggeredOnStart: false
+        onTriggered: detail.refreshDetail()
     }
 
     PageHeader {
@@ -134,14 +282,11 @@ LegionView {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.margins: Theme.spaceXl
-        showBack: true
-        backText: qsTr("Клубы")
         title: detail.clubName
         subtitle: detail.club && detail.club.address ? detail.club.address : ""
-        onBack: detail.goBack()
     }
 
-    ScrollView {
+    LegionScrollView {
         anchors.top: header.bottom
         anchors.topMargin: Theme.spaceL
         anchors.left: parent.left
@@ -150,8 +295,6 @@ LegionView {
         anchors.leftMargin: Theme.spaceXl
         anchors.rightMargin: Theme.spaceXl
         anchors.bottomMargin: Theme.spaceL
-        clip: true
-        ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
 
         Column {
             width: parent.width
@@ -209,10 +352,14 @@ LegionView {
 
                         Label {
                             Layout.fillWidth: true
-                            text: detail.club && detail.club.specs ? detail.club.specs : ""
+                            visible: detail.specSummary.length > 0
+                            text: detail.specSummary
                             color: Theme.textMuted
                             font.pointSize: Theme.fontBody
+                            maximumLineCount: 1
+                            wrapMode: Text.NoWrap
                             elide: Text.ElideRight
+                            textFormat: Text.PlainText
                         }
                     }
 
@@ -230,6 +377,7 @@ LegionView {
 
                         StatusPill {
                             Layout.alignment: Qt.AlignRight
+                            visible: detail.club !== null
                             text: Api.clubAvailabilityText(detail.club)
                             tone: Api.clubTone(detail.club)
                         }
@@ -239,7 +387,8 @@ LegionView {
 
             ErrorBanner {
                 width: parent.width
-                visible: detail.hasError
+                visible: detail.hasInlineError
+                tone: detail.errorTone
                 text: detail.errorText
                 detail: detail.serverError
                 canRetry: detail.canPlay || detail.canQueue
@@ -256,14 +405,11 @@ LegionView {
             ErrorBanner {
                 width: parent.width
                 visible: detail.stale
+                tone: "warning"
                 text: qsTr("Данные устарели. Обновите список.")
                 detail: qsTr("Цены и доступность показаны по состоянию на %1.").arg(Theme.timeText(detail.updatedAt))
                 canRetry: true
-                onRetry: {
-                    if (detail.club && detail.club.slug) {
-                        Api.getClub(detail.api, detail.club.slug)
-                    }
-                }
+                onRetry: detail.refreshDetail()
             }
 
             Row {
@@ -289,10 +435,59 @@ LegionView {
                             wrapMode: Text.Wrap
                         }
 
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            visible: detail.specRows.length > 0
+                            spacing: Theme.spaceXs
+
+                            Label {
+                                Layout.fillWidth: true
+                                text: qsTr("Характеристики")
+                                color: Theme.textMuted
+                                font.pointSize: Theme.fontSmall
+                                font.bold: true
+                            }
+
+                            Repeater {
+                                model: detail.specRows
+
+                                delegate: RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: Theme.spaceM
+
+                                    Label {
+                                        visible: modelData.label.length > 0
+                                        text: modelData.label
+                                        color: Theme.textDim
+                                        font.pointSize: Theme.fontBody
+                                        Layout.preferredWidth: 64
+                                        elide: Text.ElideRight
+                                    }
+
+                                    Label {
+                                        Layout.fillWidth: true
+                                        text: modelData.value
+                                        color: Theme.text
+                                        font.pointSize: Theme.fontBody
+                                        wrapMode: Text.Wrap
+                                    }
+                                }
+                            }
+                        }
+
                         Label {
                             Layout.fillWidth: true
+                            visible: detail.club !== null
                             text: qsTr("Свободно %1 из %2 ПК").arg(detail.freeUnits)
                                   .arg(detail.club ? (detail.club.total_units || 0) : 0)
+                            color: Theme.textMuted
+                            font.pointSize: Theme.fontBody
+                        }
+
+                        Label {
+                            Layout.fillWidth: true
+                            visible: detail.club === null
+                            text: qsTr("Загружаем данные клуба…")
                             color: Theme.textMuted
                             font.pointSize: Theme.fontBody
                         }
@@ -334,13 +529,75 @@ LegionView {
                     }
                 }
 
-                BalancePanel {
+                Column {
                     width: parent.width * 0.42 - Theme.spaceL
-                    height: infoColumn.implicitHeight + Theme.spaceXl * 2
-                    clubName: qsTr("Баланс для этого клуба")
-                    balance: detail.balance
-                    bonus: detail.walletRow ? detail.walletRow.bonus : "0"
-                    minutes: detail.walletRow ? Number(detail.walletRow.minutes || 0) : -1
+                    spacing: Theme.spaceS
+
+                    NeonFrame {
+                        width: parent.width
+                        height: balanceColumn.implicitHeight + Theme.spaceXl * 2
+
+                        ColumnLayout {
+                            id: balanceColumn
+                            anchors.fill: parent
+                            anchors.margins: Theme.spaceXl
+                            spacing: 2
+
+                            Label {
+                                Layout.fillWidth: true
+                                text: qsTr("Баланс для этого клуба")
+                                color: Theme.textMuted
+                                font.pointSize: Theme.fontBody
+                                elide: Text.ElideRight
+                            }
+
+                            Label {
+                                text: Theme.money(detail.balance)
+                                color: Number(detail.balance) > 0 ? Theme.text : Theme.warning
+                                font.pointSize: Theme.fontHeader
+                                font.bold: true
+                            }
+
+                            Label {
+                                Layout.fillWidth: true
+                                visible: Number(detail.walletRow ? detail.walletRow.bonus : 0) > 0
+                                text: qsTr("+ бонус %1").arg(Theme.money(detail.walletRow
+                                                                        ? detail.walletRow.bonus : 0))
+                                color: Theme.success
+                                font.pointSize: Theme.fontSmall
+                                wrapMode: Text.Wrap
+                            }
+                        }
+                    }
+
+                    NeonFrame {
+                        width: parent.width
+                        height: minutesColumn.implicitHeight + Theme.spaceXl * 2
+
+                        ColumnLayout {
+                            id: minutesColumn
+                            anchors.fill: parent
+                            anchors.margins: Theme.spaceXl
+                            spacing: 2
+
+                            Label {
+                                Layout.fillWidth: true
+                                text: qsTr("Ожидаемое время")
+                                color: Theme.textMuted
+                                font.pointSize: Theme.fontBody
+                                elide: Text.ElideRight
+                            }
+
+                            Label {
+                                text: detail.walletRow && Number(detail.walletRow.minutes) >= 0
+                                      ? qsTr("%1 мин").arg(Number(detail.walletRow.minutes))
+                                      : "—"
+                                color: Theme.text
+                                font.pointSize: Theme.fontHeader
+                                font.bold: true
+                            }
+                        }
+                    }
                 }
             }
 
@@ -362,22 +619,49 @@ LegionView {
 
                     LegionButton {
                         id: playButton
-                        kind: detail.canPlay ? "primary" : "secondary"
-                        enabled: detail.canPlay
-                        focus: detail.canPlay
-                        text: detail.starting ? qsTr("Запускаем…") : qsTr("Играть")
-                        onClicked: detail.startSession()
+                        kind: "primary"
+                        enabled: !detail.serverBusy && !detail.starting &&
+                                 !detail.joining && !detail.primaryBlocked
+                        focus: detail.canPlay || detail.canQueue
+                        text: {
+                            if (detail.freeUnits > 0) {
+                                if (detail.starting) {
+                                    return qsTr("Запускаем…")
+                                }
+                                return detail.enoughForMinute ? qsTr("Играть")
+                                                              : qsTr("Пополнить")
+                            }
+                            if (detail.joining) {
+                                return qsTr("Встаём в очередь…")
+                            }
+                            return detail.hasFunds ? qsTr("В очередь") : qsTr("Пополнить")
+                        }
+                        onClicked: {
+                            if (detail.freeUnits > 0) {
+                                if (detail.enoughForMinute) {
+                                    detail.startSession()
+                                }
+                                else {
+                                    detail.go("qrc:/gui/legion/PaymentView.qml",
+                                              { clubId: detail.clubId,
+                                                clubName: detail.clubName })
+                                }
+                            }
+                            else if (detail.hasFunds) {
+                                detail.joinQueue()
+                            }
+                            else {
+                                detail.go("qrc:/gui/legion/PaymentView.qml",
+                                          { clubId: detail.clubId,
+                                            clubName: detail.clubName })
+                            }
+                        }
                     }
 
                     LegionButton {
                         kind: "secondary"
-                        enabled: detail.canQueue && detail.freeUnits <= 0
-                        text: detail.joining ? qsTr("Встаём в очередь…") : qsTr("В очередь")
-                        onClicked: detail.joinQueue()
-                    }
-
-                    LegionButton {
-                        kind: detail.hasFunds ? "secondary" : "primary"
+                        visible: detail.freeUnits > 0 ? detail.enoughForMinute
+                                                      : detail.hasFunds
                         text: qsTr("Пополнить")
                         onClicked: detail.go("qrc:/gui/legion/PaymentView.qml",
                                              { clubId: detail.clubId, clubName: detail.clubName })
@@ -386,14 +670,7 @@ LegionView {
                     LegionButton {
                         kind: "ghost"
                         text: qsTr("Обновить")
-                        onClicked: {
-                            if (detail.club && detail.club.slug) {
-                                Api.getClub(detail.api, detail.club.slug)
-                            }
-                            if (detail.shell) {
-                                detail.shell.refreshWallet()
-                            }
-                        }
+                        onClicked: detail.refreshDetail()
                     }
                 }
             }

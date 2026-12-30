@@ -21,6 +21,8 @@
 #include <QJsonObject>
 #include <QString>
 
+#include <initializer_list>
+
 #include <openssl/evp.h>
 #include <openssl/rsa.h>
 #include <openssl/x509.h>
@@ -29,6 +31,7 @@
 #include "../app/account/consent.h"
 #include "../app/account/cryptoutil.h"
 #include "../app/account/deeplink.h"
+#include "../app/account/deletionstate.h"
 #include "../app/account/devicekey.h"
 #include "../app/account/updatemanifest.h"
 #include "../app/account/updatepolicy.h"
@@ -108,6 +111,15 @@ private:
 QString sha256Hex64(char fill)
 {
     return QString(64, QLatin1Char(fill));
+}
+
+QJsonArray stringArray(std::initializer_list<QString> values)
+{
+    QJsonArray array;
+    for (const QString &value : values) {
+        array.append(value);
+    }
+    return array;
 }
 
 bool generateEd25519(QByteArray *publicKey, EVP_PKEY **key)
@@ -401,17 +413,17 @@ private slots:
     {
         LegalDocumentInfo agreement;
         agreement.documentId = Consent::userAgreementId();
-        agreement.version = QStringLiteral("2026-11-01");
+        agreement.version = QStringLiteral("2026-12-07");
         agreement.sha256 = sha256Hex64('a');
         agreement.locale = QStringLiteral("ru-RU");
-        agreement.url = QStringLiteral("https://legiongames.ru/legal/user-agreement/");
+        agreement.url = QStringLiteral("https://legiongames.ru/user-agreement.pdf");
 
         LegalDocumentInfo pdn;
         pdn.documentId = Consent::pdnConsentId();
-        pdn.version = QStringLiteral("2026-11-01");
+        pdn.version = QStringLiteral("2026-12-07");
         pdn.sha256 = sha256Hex64('b');
         pdn.locale = QStringLiteral("ru-RU");
-        pdn.url = QStringLiteral("https://legiongames.ru/legal/pdn/");
+        pdn.url = QStringLiteral("https://legiongames.ru/privacy-consent.pdf");
 
         QList<LegalDocumentInfo> documents;
         documents << agreement << pdn;
@@ -432,9 +444,9 @@ private slots:
                 "\"client_accepted_at\":\"2026-11-21T12:00:00Z\","
                 "\"device_label\":\"DESKTOP-01\","
                 "\"documents\":[{\"document_id\":\"user_agreement\",\"sha256\":\"%1\","
-                "\"version\":\"2026-11-01\"},"
+                "\"version\":\"2026-12-07\"},"
                 "{\"document_id\":\"pdn_consent\",\"sha256\":\"%2\","
-                "\"version\":\"2026-11-01\"}],"
+                "\"version\":\"2026-12-07\"}],"
                 "\"locale\":\"ru-RU\",\"pdn_consent\":true,\"surface\":\"app\",\"v\":1}")
                 .arg(sha256Hex64('a'), sha256Hex64('b'));
 
@@ -659,14 +671,14 @@ private slots:
             if (ed25519) {
                 QJsonObject entry;
                 entry.insert(QStringLiteral("alg"), QStringLiteral("ed25519"));
-                entry.insert(QStringLiteral("key_id"), QStringLiteral("unknown"));
+                entry.insert(QStringLiteral("key_id"), QStringLiteral("prod-2026-01"));
                 entry.insert(QStringLiteral("signature"), QStringLiteral("x"));
                 signatures.append(entry);
             }
             if (rsaPss) {
                 QJsonObject entry;
                 entry.insert(QStringLiteral("alg"), QStringLiteral("rsa-pss-sha256"));
-                entry.insert(QStringLiteral("key_id"), QStringLiteral("unknown"));
+                entry.insert(QStringLiteral("key_id"), QStringLiteral("prod-rsa-2026-01"));
                 entry.insert(QStringLiteral("signature"), QStringLiteral("x"));
                 signatures.append(entry);
             }
@@ -687,6 +699,269 @@ private slots:
         QVERIFY(!UpdateManifestParser::verifyAndParse(
             manifestWith(false, false), &parsed, &errorCode));
         QCOMPARE(errorCode, QStringLiteral("update_signatures_missing"));
+    }
+
+    void request_policy_only_retries_reads()
+    {
+        QVERIFY(AccountClient::isRetryableRequest(QByteArrayLiteral("GET"), true, 0));
+        QVERIFY(AccountClient::isRetryableRequest(QByteArrayLiteral("GET"), false, 429));
+        QVERIFY(AccountClient::isRetryableRequest(QByteArrayLiteral("GET"), false, 503));
+        QVERIFY(!AccountClient::isRetryableRequest(QByteArrayLiteral("POST"), true, 0));
+        QVERIFY(!AccountClient::isRetryableRequest(QByteArrayLiteral("POST"), false, 500));
+        QVERIFY(!AccountClient::isRetryableRequest(QByteArrayLiteral("GET"), false, 400));
+    }
+
+    void transport_urls_share_the_account_base()
+    {
+        // The PIN relay and the queue SSE must resolve against the same base
+        // as the account client, including the LG_API_BASE_URL test override.
+        const QByteArray previous = qgetenv("LG_API_BASE_URL");
+        qputenv("LG_API_BASE_URL", QByteArrayLiteral("https://api.example.test"));
+
+        QCOMPARE(AccountClient::apiUrl(QStringLiteral("/sessions/abc/pin")).toString(),
+                 QStringLiteral("https://api.example.test/app/v1/sessions/abc/pin"));
+        QCOMPARE(AccountClient::apiUrl(QStringLiteral("sessions/abc/pin")).toString(),
+                 QStringLiteral("https://api.example.test/app/v1/sessions/abc/pin"));
+        QCOMPARE(AccountClient::apiOriginUrl(QStringLiteral("/queue/sse/")).toString(),
+                 QStringLiteral("https://api.example.test/queue/sse/"));
+
+        qputenv("LG_API_BASE_URL", QByteArrayLiteral("https://api.example.test/custom/app/v1"));
+        QCOMPARE(AccountClient::apiUrl(QStringLiteral("/sessions/abc/pin")).toString(),
+                 QStringLiteral("https://api.example.test/custom/app/v1/sessions/abc/pin"));
+        QCOMPARE(AccountClient::apiOriginUrl(QStringLiteral("/queue/sse/")).toString(),
+                 QStringLiteral("https://api.example.test/queue/sse/"));
+
+        if (previous.isEmpty()) {
+            qunsetenv("LG_API_BASE_URL");
+        }
+        else {
+            qputenv("LG_API_BASE_URL", previous);
+        }
+    }
+
+    void terminal_auth_codes_are_classified()
+    {
+        QVERIFY(AccountClient::isTerminalAuthError(QStringLiteral("session_expired")));
+        QVERIFY(AccountClient::isTerminalAuthError(QStringLiteral("session_revoked")));
+        QVERIFY(AccountClient::isTerminalAuthError(QStringLiteral("not_authenticated")));
+        QVERIFY(!AccountClient::isTerminalAuthError(QStringLiteral("device_revoked")));
+        QVERIFY(!AccountClient::isTerminalAuthError(QStringLiteral("rate_limited")));
+        QVERIFY(!AccountClient::isTerminalAuthError(QString()));
+    }
+
+    void response_parses_error_details()
+    {
+        // The shared app API envelope carries `details` next to `error`.
+        const QByteArray body = QByteArrayLiteral(
+            "{\"ok\":false,\"error\":\"account_deletion_pending\","
+            "\"message\":\"Аккаунт ожидает удаления.\","
+            "\"details\":{\"deletion_requested_at\":\"2026-12-01T10:00:00+03:00\","
+            "\"purge_after\":\"2026-12-02T10:00:00+03:00\"}}");
+        const ApiResult result = AccountClient::parseResponse(body, 403);
+        QVERIFY(!result.ok);
+        QCOMPARE(result.httpStatus, 403);
+        QCOMPARE(result.errorCode, QStringLiteral("account_deletion_pending"));
+        QCOMPARE(result.errorDetails.value(QStringLiteral("deletion_requested_at")).toString(),
+                 QStringLiteral("2026-12-01T10:00:00+03:00"));
+        QCOMPARE(result.errorDetails.value(QStringLiteral("purge_after")).toString(),
+                 QStringLiteral("2026-12-02T10:00:00+03:00"));
+        QVERIFY(!result.networkError);
+
+        // Older handlers may nest details inside the error object. A top-level
+        // copy wins when both exist.
+        const QByteArray nested = QByteArrayLiteral(
+            "{\"ok\":false,\"error\":{\"code\":\"account_deletion_pending\","
+            "\"details\":{\"purge_after\":\"2026-12-02T10:00:00+03:00\","
+            "\"deletion_requested_at\":\"2026-12-01T10:00:00+03:00\"}},"
+            "\"message\":\"pending\"}");
+        const ApiResult nestedResult = AccountClient::parseResponse(nested, 403);
+        QCOMPARE(nestedResult.errorCode, QStringLiteral("account_deletion_pending"));
+        QCOMPARE(nestedResult.errorDetails.value(QStringLiteral("purge_after")).toString(),
+                 QStringLiteral("2026-12-02T10:00:00+03:00"));
+
+        const ApiResult ok = AccountClient::parseResponse(
+            QByteArrayLiteral("{\"ok\":true,\"documents\":[]}"), 200);
+        QVERIFY(ok.ok);
+        QVERIFY(ok.errorDetails.isEmpty());
+    }
+
+    void deletion_details_build_countdown_window()
+    {
+        QJsonObject details;
+        details.insert(QStringLiteral("deletion_requested_at"),
+                       QStringLiteral("2026-12-01T10:00:00+03:00"));
+        QJsonObject envelope;
+        envelope.insert(QStringLiteral("details"), details);
+
+        const DeletionWindow derived = DeletionState::fromJson(envelope);
+        QCOMPARE(derived.requestedAt, QStringLiteral("2026-12-01T10:00:00+03:00"));
+        // purge_after is absent: derive requested_at + the server's 24h grace.
+        QCOMPARE(derived.purgeAfter, QStringLiteral("2026-12-02T10:00:00+03:00"));
+
+        details.insert(QStringLiteral("purge_after"),
+                       QStringLiteral("2026-12-03T00:00:00Z"));
+        envelope.insert(QStringLiteral("details"), details);
+        const DeletionWindow explicitWindow = DeletionState::fromJson(envelope);
+        QCOMPARE(explicitWindow.purgeAfter, QStringLiteral("2026-12-03T00:00:00Z"));
+
+        // /me places the same values under account.
+        QJsonObject account;
+        account.insert(QStringLiteral("deletion_requested_at"),
+                       QStringLiteral("2026-12-01T10:00:00Z"));
+        QJsonObject me;
+        me.insert(QStringLiteral("account"), account);
+        const DeletionWindow fromMe = DeletionState::fromJson(me);
+        QCOMPARE(fromMe.purgeAfter, QStringLiteral("2026-12-02T10:00:00Z"));
+
+        QVERIFY(DeletionState::fromJson(QJsonObject()).isEmpty());
+    }
+
+    void legal_documents_parse_changes_and_versions()
+    {
+        QJsonObject agreement;
+        agreement.insert(QStringLiteral("document_id"), QStringLiteral("user_agreement"));
+        agreement.insert(QStringLiteral("version"), QStringLiteral("2026-12-07"));
+        agreement.insert(QStringLiteral("previous_version"), QStringLiteral("2026-12-07"));
+        agreement.insert(QStringLiteral("sha256"), sha256Hex64('a'));
+        agreement.insert(QStringLiteral("url"),
+                         QStringLiteral("https://legiongames.ru/user-agreement.pdf"));
+        agreement.insert(QStringLiteral("locale"), QStringLiteral("ru-RU"));
+        agreement.insert(QStringLiteral("effective_at"), QStringLiteral("2026-12-07T00:00:00+03:00"));
+        QJsonObject changes;
+        changes.insert(QStringLiteral("changed"),
+                       stringArray({QStringLiteral("2.4"), QStringLiteral("3.8.2")}));
+        changes.insert(QStringLiteral("added"), stringArray({QStringLiteral("11.6")}));
+        changes.insert(QStringLiteral("removed"), QJsonArray());
+        agreement.insert(QStringLiteral("changes"), changes);
+
+        QJsonObject pdn;
+        pdn.insert(QStringLiteral("document_id"), QStringLiteral("pdn_consent"));
+        pdn.insert(QStringLiteral("version"), QStringLiteral("2026-12-07"));
+        pdn.insert(QStringLiteral("sha256"), sha256Hex64('b'));
+        pdn.insert(QStringLiteral("url"),
+                   QStringLiteral("https://legiongames.ru/privacy-consent.pdf"));
+        pdn.insert(QStringLiteral("locale"), QStringLiteral("ru-RU"));
+
+        QJsonObject policy;
+        policy.insert(QStringLiteral("document_id"), QStringLiteral("privacy_policy"));
+        policy.insert(QStringLiteral("version"), QStringLiteral("2026-12-07"));
+        policy.insert(QStringLiteral("previous_version"), QStringLiteral("2026-12-07"));
+        policy.insert(QStringLiteral("url"), QStringLiteral("https://legiongames.ru/policy.pdf"));
+        policy.insert(QStringLiteral("locale"), QStringLiteral("ru-RU"));
+        QJsonObject policyChanges;
+        policyChanges.insert(QStringLiteral("changed"), stringArray({QStringLiteral("1.5")}));
+        policy.insert(QStringLiteral("changes"), policyChanges);
+
+        QJsonArray list;
+        list.append(agreement);
+        list.append(pdn);
+        list.append(policy);
+        QJsonObject response;
+        response.insert(QStringLiteral("documents"), list);
+        response.insert(QStringLiteral("age_notice"), QStringLiteral("18+"));
+
+        QList<LegalDocumentInfo> parsed;
+        QString errorCode;
+        QVERIFY2(Consent::documentsFromJson(response, &parsed, &errorCode),
+                 qPrintable(errorCode));
+        QCOMPARE(parsed.size(), 3);
+
+        LegalDocumentInfo first;
+        QVERIFY(Consent::find(parsed, QStringLiteral("user_agreement"), &first));
+        QCOMPARE(first.version, QStringLiteral("2026-12-07"));
+        QCOMPARE(first.previousVersion, QStringLiteral("2026-12-07"));
+        QCOMPARE(first.changes.changed,
+                 QStringList({QStringLiteral("2.4"), QStringLiteral("3.8.2")}));
+        QCOMPARE(first.changes.added, QStringList({QStringLiteral("11.6")}));
+        QVERIFY(first.changes.removed.isEmpty());
+
+        // The per-install map catches a Policy-only revision.
+        const QJsonObject seen = Consent::versionMap(parsed);
+        QVERIFY(Consent::versionMapMatches(seen, parsed));
+        QJsonObject policyOnly = seen;
+        policyOnly.insert(QStringLiteral("privacy_policy"), QStringLiteral("2027-01-01"));
+        QVERIFY(!Consent::versionMapMatches(policyOnly, parsed));
+        QVERIFY(!Consent::versionMapMatches(QJsonObject(), parsed));
+
+        // Django may return every missed revision as a top-level array.
+        QJsonObject olderAgreement;
+        olderAgreement.insert(QStringLiteral("document_id"), QStringLiteral("user_agreement"));
+        olderAgreement.insert(QStringLiteral("version"), QStringLiteral("2026-12-07"));
+        olderAgreement.insert(QStringLiteral("previous_version"), QStringLiteral("2026-06-01"));
+        QJsonObject olderChanges;
+        olderChanges.insert(QStringLiteral("changed"), stringArray({QStringLiteral("3.9")}));
+        olderAgreement.insert(QStringLiteral("changes"), olderChanges);
+
+        QJsonObject newerPolicy;
+        newerPolicy.insert(QStringLiteral("document_id"), QStringLiteral("privacy_policy"));
+        newerPolicy.insert(QStringLiteral("version"), QStringLiteral("2026-12-07"));
+        newerPolicy.insert(QStringLiteral("previous_version"), QStringLiteral("2026-12-07"));
+        QJsonObject policyChangeSet;
+        policyChangeSet.insert(QStringLiteral("changed"), stringArray({QStringLiteral("1.5")}));
+        policyChangeSet.insert(QStringLiteral("added"), stringArray({QStringLiteral("11.6")}));
+        newerPolicy.insert(QStringLiteral("changes"), policyChangeSet);
+
+        QJsonArray revisionArray;
+        revisionArray.append(olderAgreement);
+        revisionArray.append(newerPolicy);
+        QJsonObject withRevisions = response;
+        withRevisions.insert(QStringLiteral("revisions"), revisionArray);
+
+        const QList<LegalRevisionInfo> revisions =
+            Consent::revisionsFromJson(withRevisions);
+        QCOMPARE(revisions.size(), 2);
+        QCOMPARE(revisions.at(0).documentId, QStringLiteral("user_agreement"));
+        QCOMPARE(revisions.at(0).version, QStringLiteral("2026-12-07"));
+        QCOMPARE(revisions.at(0).changes.changed, QStringList({QStringLiteral("3.9")}));
+        QCOMPARE(revisions.at(1).documentId, QStringLiteral("privacy_policy"));
+        QCOMPARE(revisions.at(1).changes.added, QStringList({QStringLiteral("11.6")}));
+
+        // A per-document nested array is also accepted and uses the parent id.
+        QJsonObject nestedHistory = pdn;
+        QJsonArray pdnHistory;
+        QJsonObject pdnRevision;
+        pdnRevision.insert(QStringLiteral("version"), QStringLiteral("2026-12-07"));
+        QJsonObject pdnChanges;
+        pdnChanges.insert(QStringLiteral("removed"), stringArray({QStringLiteral("7.2")}));
+        pdnRevision.insert(QStringLiteral("changes"), pdnChanges);
+        pdnHistory.append(pdnRevision);
+        nestedHistory.insert(QStringLiteral("revisions"), pdnHistory);
+        QJsonArray nestedDocuments;
+        nestedDocuments.append(nestedHistory);
+        QJsonObject nestedResponse;
+        nestedResponse.insert(QStringLiteral("documents"), nestedDocuments);
+        const QList<LegalRevisionInfo> nestedRevisions =
+            Consent::revisionsFromJson(nestedResponse);
+        QCOMPARE(nestedRevisions.size(), 1);
+        QCOMPARE(nestedRevisions.at(0).documentId, QStringLiteral("pdn_consent"));
+        QCOMPARE(nestedRevisions.at(0).changes.removed, QStringList({QStringLiteral("7.2")}));
+
+        // Consent freshness still covers exactly the agreement + PDN pair.
+        QJsonObject stored;
+        stored.insert(QStringLiteral("agreement"), true);
+        stored.insert(QStringLiteral("pdn_consent"), true);
+        QJsonArray storedDocuments;
+        QJsonObject storedAgreement;
+        storedAgreement.insert(QStringLiteral("document_id"), QStringLiteral("user_agreement"));
+        storedAgreement.insert(QStringLiteral("version"), QStringLiteral("2026-12-07"));
+        storedAgreement.insert(QStringLiteral("sha256"), sha256Hex64('a'));
+        QJsonObject storedPdn;
+        storedPdn.insert(QStringLiteral("document_id"), QStringLiteral("pdn_consent"));
+        storedPdn.insert(QStringLiteral("version"), QStringLiteral("2026-12-07"));
+        storedPdn.insert(QStringLiteral("sha256"), sha256Hex64('b'));
+        storedDocuments.append(storedAgreement);
+        storedDocuments.append(storedPdn);
+        stored.insert(QStringLiteral("documents"), storedDocuments);
+        QVERIFY(Consent::isCurrent(stored, parsed));
+
+        // A missing gating document still fails closed.
+        QJsonObject incomplete;
+        QJsonArray onlyAgreement;
+        onlyAgreement.append(agreement);
+        incomplete.insert(QStringLiteral("documents"), onlyAgreement);
+        QList<LegalDocumentInfo> rejected;
+        QVERIFY(!Consent::documentsFromJson(incomplete, &rejected, &errorCode));
+        QCOMPARE(errorCode, QStringLiteral("legal_unavailable"));
     }
 
     void version_compare_handles_semver_and_awg_builds()
@@ -869,8 +1144,8 @@ private slots:
                              QByteArray(64, '\0'))));
             signatures.append(entry);
         };
-        addDummySignature("ed25519", "unknown");
-        addDummySignature("rsa-pss-sha256", "unknown");
+        addDummySignature("ed25519", "prod-2026-01");
+        addDummySignature("rsa-pss-sha256", "prod-rsa-2026-01");
         manifest.insert(QStringLiteral("signatures"), signatures);
         const QByteArray raw =
             QJsonDocument(manifest).toJson(QJsonDocument::Compact);
@@ -881,10 +1156,10 @@ private slots:
         QCOMPARE(errorCode, QStringLiteral("update_verification_unavailable"));
 
         QVERIFY(!UpdateManifestParser::pinnedKey(
-            QStringLiteral("unknown"),
+            QStringLiteral("prod-2026-01"),
             UpdateManifestParser::UpdateKeyAlgorithm::Ed25519, &key));
         QVERIFY(!UpdateManifestParser::pinnedKey(
-            QStringLiteral("unknown"),
+            QStringLiteral("prod-rsa-2026-01"),
             UpdateManifestParser::UpdateKeyAlgorithm::RsaPssSha256, &key));
     }
 };

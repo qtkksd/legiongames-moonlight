@@ -7,13 +7,16 @@
 //
 // Properties read by the UI:
 //   state, handle, onboardingStep, busy, lastError, lastErrorCode, words,
-//   catalogUpdatedAt, device, legalDocuments, ageNotice, installPath
+//   catalogUpdatedAt, device, legalDocuments, legalRevisions, ageNotice, installPath
 // Invokables used here:
 //   setConsent, submitConsent, registerAccount (legacy alias: register), login,
 //   logout, confirmWordsSaved, reissueWords, reprintRecoveryKit, recoverComplete,
 //   refreshMe, getClubs, getClub, getWallet, createTopup, pollIntent,
 //   reissueHandoff, startSession, getCurrentSession, stopSession,
-//   extendSession, reconnectSession, getQueue, joinQueue, leaveQueue, claimQueue,
+//   connectSession, resumeConnectMaterial,
+//   clearConnectMaterial, getQueue, joinQueue,
+//   leaveQueue, claimQueue, getGamification, getAccountSummary,
+//   setReferralCode, restoreAccount,
 //   getLegalDocuments, deleteAccount, openExternal, openLogFolder,
 //   retryFailedStep
 // Signals consumed by views:
@@ -23,11 +26,12 @@
 //
 // Response ops handled by the UI:
 //   clubs, club, wallet, topup, intent, handoff, session_start,
-//   session_current, session_stop, session_extend, session_reconnect, queue,
+//   session_current, session_stop, queue,
 //   queue_join, queue_leave, queue_claim, confirm_words, refresh_me,
-//   account_delete, legal_documents, kit, open_logs
-// getWalletHistory / `wallet_history` exists on the backend but has no UI
-// section yet: the ledger item schema is not part of Contract v1.4.
+//   account_delete, account_restore, gamification, account_summary,
+//   wallet_history, legal_documents, kit, open_logs
+// Wallet history rows are rendered by WalletView; main/bonus are derived from
+// the explicit split when present, otherwise from amount - bonus.
 
 var staleSeconds = 600
 
@@ -124,6 +128,18 @@ function reprintRecoveryKit(api) {
     return call0(api, "reprintRecoveryKit")
 }
 
+// Drops the local vault, device key and tokens. Used when the local key blob is
+// unreadable and the user chooses to start over.
+function resetLocalAccount(api) {
+    return call0(api, "resetLocalAccount")
+}
+
+// Checks the local NetBird CLI and reports whether it is connected to the
+// management server. Used by the Settings network block.
+function checkNetbirdStatus(api) {
+    return call0(api, "checkNetbirdStatus")
+}
+
 function hasReprintRecoveryKit(api) {
     return has(api, "reprintRecoveryKit")
 }
@@ -136,6 +152,23 @@ function recoverComplete(api, handle, words, label) {
 
 function refreshMe(api) {
     return call0(api, "refreshMe")
+}
+
+// Optional referral code typed in onboarding or received from a
+// legiongames://ref/<code> deep link. The backend only attaches it to the
+// signed registration consent payload.
+function setReferralCode(api, code) {
+    return call1(api, "setReferralCode", code ? String(code) : "")
+}
+
+function hasRestoreAccount(api) {
+    return has(api, "restoreAccount")
+}
+
+// Cancels a scheduled deletion. The ceremony uses the existing device key and
+// the eight recovery words; the server revokes/restores as needed.
+function restoreAccount(api, handle, words) {
+    return call2(api, "restoreAccount", handle, words)
 }
 
 // ---- legal documents ----------------------------------------------------
@@ -160,7 +193,22 @@ function getWallet(api) {
     return call0(api, "getWallet")
 }
 
-function createTopup(api, clubId, amount) {
+function getWalletHistory(api, cursor) {
+    return call1(api, "getWalletHistory", cursor ? String(cursor) : "")
+}
+
+function getGamification(api) {
+    return call0(api, "getGamification")
+}
+
+function getAccountSummary(api) {
+    return call0(api, "getAccountSummary")
+}
+
+function createTopup(api, clubId, amount, promoCode) {
+    if (promoCode && String(promoCode).length > 0 && has(api, "createTopupWithPromo")) {
+        return call3(api, "createTopupWithPromo", clubId, amount, String(promoCode))
+    }
     return call2(api, "createTopup", clubId, amount)
 }
 
@@ -188,16 +236,31 @@ function getCurrentSession(api) {
     return call0(api, "getCurrentSession")
 }
 
+function getSessionHistory(api) {
+    return call0(api, "getSessionHistory")
+}
+
 function stopSession(api, id) {
     return call1(api, "stopSession", id)
 }
 
-function extendSession(api, id, amount) {
-    return call2(api, "extendSession", id, amount)
+function connectSession(api, id) {
+    return call1(api, "connectSession", id)
 }
 
-function reconnectSession(api, id) {
-    return call1(api, "reconnectSession", id)
+// Re-emits vault-backed one-shot connect material after a page change or an
+// app restart. expectedSessionId (optional) rejects material from another lease.
+// Returns true only when valid material was found.
+function resumeConnectMaterial(api, expectedSessionId) {
+    if (!available(api) || typeof api.resumeConnectMaterial !== "function") {
+        return false
+    }
+    return api.resumeConnectMaterial(expectedSessionId ? String(expectedSessionId) : "") === true
+}
+
+// Drops the persisted one-shot connect material and the pending marker.
+function clearConnectMaterial(api) {
+    return call0(api, "clearConnectMaterial")
 }
 
 // ---- queue --------------------------------------------------------------
@@ -222,6 +285,14 @@ function claimQueue(api, id) {
 
 function openExternal(api, url) {
     return call1(api, "openExternal", url)
+}
+
+function openInstallFolder(api) {
+    return call0(api, "openInstallFolder")
+}
+
+function openVaultFolder(api) {
+    return call0(api, "openVaultFolder")
 }
 
 function retryFailedStep(api) {
@@ -348,7 +419,34 @@ function walletFor(walletClubs, id) {
 
 function balanceFor(walletClubs, id) {
     var row = walletFor(walletClubs, id)
-    return row ? Number(row.balance) : 0
+    return row ? clubTotal(row) : 0
+}
+
+// The server may expose the refundable main part explicitly. Older payloads
+// carry `balance` as the whole club balance and `bonus` as the non-refundable
+// part, so main = balance - bonus in that case.
+function clubMain(row) {
+    if (!row) {
+        return 0
+    }
+    if (row.main !== undefined && row.main !== null) {
+        return Number(row.main)
+    }
+    return Math.max(0, Number(row.balance || 0) - Number(row.bonus || 0))
+}
+
+function clubBonus(row) {
+    return row ? Number(row.bonus || 0) : 0
+}
+
+function clubTotal(row) {
+    if (!row) {
+        return 0
+    }
+    if (row.total !== undefined && row.total !== null) {
+        return Number(row.total)
+    }
+    return clubMain(row) + clubBonus(row)
 }
 
 function totalBalance(walletClubs) {
@@ -357,9 +455,114 @@ function totalBalance(walletClubs) {
         return total
     }
     for (var i = 0; i < walletClubs.length; i++) {
-        total += Number(walletClubs[i].balance || 0)
+        total += clubTotal(walletClubs[i])
     }
     return total
+}
+
+// ---- gamification and account summary -----------------------------------
+
+function streakOf(data) {
+    return data && data.streak ? data.streak : ({})
+}
+
+function achievementsOf(data) {
+    return data && data.achievements ? data.achievements : ({})
+}
+
+function achievementItems(data) {
+    var achievements = achievementsOf(data)
+    return achievements.items ? achievements.items : []
+}
+
+function tasksOf(data) {
+    return data && data.tasks ? data.tasks : ({})
+}
+
+function personalTasksOf(data) {
+    var tasks = tasksOf(data)
+    return tasks.personal ? tasks.personal : []
+}
+
+function communityTasksOf(data) {
+    var tasks = tasksOf(data)
+    return tasks.community ? tasks.community : []
+}
+
+function rewardsOf(data) {
+    return data && data.rewards ? data.rewards : []
+}
+
+function referralOf(data) {
+    return data && data.referral ? data.referral : ({})
+}
+
+function summaryOf(data) {
+    return data ? data : ({})
+}
+
+function isAchievementEarned(item) {
+    return item && item.earned_at !== null && item.earned_at !== undefined &&
+           String(item.earned_at).length > 0
+}
+
+function achievementProgress(item) {
+    if (!item) {
+        return 0
+    }
+    var target = Number(item.target || 0)
+    if (target <= 0) {
+        return isAchievementEarned(item) ? 1 : 0
+    }
+    return Math.max(0, Math.min(1, Number(item.progress || 0) / target))
+}
+
+function achievementProgressText(item) {
+    if (!item) {
+        return ""
+    }
+    var target = Number(item.target || 0)
+    if (target <= 0) {
+        return isAchievementEarned(item) ? "Получено" : ""
+    }
+    return Math.min(Number(item.progress || 0), target) + " / " + target
+}
+
+function rewardValueText(reward) {
+    if (!reward) {
+        return ""
+    }
+    if (reward.amount !== undefined && reward.amount !== null && Number(reward.amount) > 0) {
+        return Number(reward.amount).toFixed(2).replace(".", ",") + " ₽"
+    }
+    if (reward.percent !== undefined && reward.percent !== null && Number(reward.percent) > 0) {
+        return "+" + Number(reward.percent) + "%"
+    }
+    return ""
+}
+
+function walletHistoryMain(item) {
+    if (!item) {
+        return 0
+    }
+    if (item.main !== undefined && item.main !== null) {
+        return Number(item.main)
+    }
+    return Math.max(0, Number(item.amount || 0) - Number(item.bonus || 0))
+}
+
+function walletHistoryBonus(item) {
+    return item ? Number(item.bonus || 0) : 0
+}
+
+function walletHistoryTotal(item) {
+    if (!item) {
+        return 0
+    }
+    if (item.total !== undefined && item.total !== null) {
+        return Number(item.total)
+    }
+    return walletHistoryMain(item) + walletHistoryBonus(item)
 }
 
 function sortClubs(clubs) {
@@ -376,6 +579,100 @@ function sortClubs(clubs) {
         return Number(a.price_per_hour || 0) - Number(b.price_per_hour || 0)
     })
     return copy
+}
+
+// Club specs are a free-text field in Django and may contain CRLF, LF or a
+// single line. Split them once so a QML Label never receives raw newlines in a
+// fixed-height card.
+function specLines(specs) {
+    if (!specs) {
+        return []
+    }
+    var text = String(specs).replace(/\r\n/g, "\n").replace(/\r/g, "\n")
+    var raw = text.split("\n")
+    var lines = []
+    for (var i = 0; i < raw.length; i++) {
+        var line = String(raw[i]).trim()
+        if (line.length > 0) {
+            lines.push(line)
+        }
+    }
+    return lines
+}
+
+function specField(line) {
+    var text = String(line || "")
+    var colon = text.indexOf(":")
+    if (colon <= 0) {
+        return ""
+    }
+    return text.substring(0, colon).trim().toUpperCase()
+}
+
+function specValueOf(line) {
+    var text = String(line || "")
+    var colon = text.indexOf(":")
+    if (colon <= 0) {
+        return text.trim()
+    }
+    return text.substring(colon + 1).trim()
+}
+
+function specMatches(line, key) {
+    var field = specField(line)
+    return field === key || field.indexOf(key) === 0
+}
+
+// The compact list row keeps the three decision-driving lines. Storage and
+// any extra lines stay on the detail page.
+function specSummary(specs, maxItems) {
+    var lines = specLines(specs)
+    if (lines.length === 0) {
+        return ""
+    }
+    var limit = maxItems === undefined ? 3 : Number(maxItems)
+    if (limit <= 0) {
+        return ""
+    }
+    var preferred = ["CPU", "GPU", "RAM"]
+    var used = []
+    var picked = []
+    for (var p = 0; p < preferred.length && picked.length < limit; p++) {
+        for (var i = 0; i < lines.length; i++) {
+            if (used[i]) {
+                continue
+            }
+            if (specMatches(lines[i], preferred[p])) {
+                picked.push(lines[i])
+                used[i] = true
+                break
+            }
+        }
+    }
+    for (var j = 0; j < lines.length && picked.length < limit; j++) {
+        if (!used[j]) {
+            picked.push(lines[j])
+            used[j] = true
+        }
+    }
+    return picked.join(" · ")
+}
+
+function specRows(specs) {
+    var lines = specLines(specs)
+    var rows = []
+    for (var i = 0; i < lines.length; i++) {
+        var line = lines[i]
+        var label = specField(line)
+        var value = specValueOf(line)
+        if (label.length > 0 && value.length > 0) {
+            rows.push({ label: label, value: value })
+        }
+        else {
+            rows.push({ label: "", value: line })
+        }
+    }
+    return rows
 }
 
 // "Свободно 3 из 5" / "Занято" / "Обслуживание" / "Закрыто"
@@ -426,7 +723,9 @@ function isClubOpen(club) {
     if (club.schedule && club.schedule.closed === true) {
         return false
     }
-    return club.status === "available"
+    // `full` is a sold-out operating club, not a closed one. It must remain
+    // queueable; play is separately gated by free_units > 0.
+    return club.status === "available" || club.status === "full"
 }
 
 function traceReason(club, stale, balance) {
@@ -445,11 +744,13 @@ function traceReason(club, stale, balance) {
     if (club.status === "offline") {
         return "Клуб недоступен."
     }
+    var minutePrice = Number(club.price_per_minute || 0)
+    if (Number(balance || 0) <= 0 ||
+            (minutePrice > 0 && Number(balance || 0) < minutePrice)) {
+        return "Недостаточно средств. Пополните баланс."
+    }
     if (Number(club.free_units || 0) <= 0) {
         return "Свободных компьютеров нет. Встаньте в очередь."
-    }
-    if (Number(balance || 0) <= 0) {
-        return "Недостаточно средств. Пополните баланс."
     }
     return ""
 }
@@ -459,7 +760,7 @@ function traceReason(club, stale, balance) {
 function sessionStatusText(status) {
     switch (status) {
     case "pending":
-        return "Готовим компьютер"
+        return "Ожидает подключения"
     case "active":
         return "Сессия активна"
     case "disconnected":
@@ -574,6 +875,10 @@ function errorText(code, message) {
     case "unauthenticated":
         text = "Сессия истекла. Войдите снова."
         break
+    case "session_expired":
+    case "not_authenticated":
+        text = "Сессия истекла. Войдите снова."
+        break
     case "session_revoked":
         text = "Сессия отозвана. Войдите снова."
         break
@@ -593,7 +898,20 @@ function errorText(code, message) {
         text = "Обновите NetBird, чтобы продолжить."
         break
     case "club_available":
-        text = "Клуб уже недоступен. Выберите другой."
+    case "club_unavailable":
+        text = "Клуб сейчас недоступен. Обновите список или выберите другой."
+        break
+    case "club_full":
+        text = "Свободных компьютеров нет. Встаньте в очередь."
+        break
+    case "queue_not_notified":
+        text = "Очередь ещё не подошла."
+        break
+    case "queue_entry_exists":
+        text = "Вы уже в очереди по этому клубу."
+        break
+    case "queue_deadline_expired":
+        text = "Время подтверждения очереди истекло."
         break
     case "session_limit_reached":
         text = "У вас уже есть активная сессия."
@@ -619,6 +937,21 @@ function errorText(code, message) {
     case "control_required":
         text = "Для этого действия нужны слова восстановления."
         break
+    case "invalid_recovery":
+        text = "Имя аккаунта или слова восстановления не подходят."
+        break
+    case "deletion_invalid":
+        text = "Введите имя аккаунта и все восемь слов."
+        break
+    case "account_not_deletion_pending":
+        text = "Аккаунт не ожидает удаления. Обновите состояние."
+        break
+    case "account_deletion_pending":
+        text = "Аккаунт ожидает удаления. Восстановите его или дождитесь срока."
+        break
+    case "invalid_signature":
+        text = "Не удалось подтвердить устройство. Повторите попытку."
+        break
     case "recovery_ticket_invalid":
         text = "Ссылка восстановления недействительна. Начните заново."
         break
@@ -637,6 +970,40 @@ function errorText(code, message) {
     case "device_stale":
         text = "Устройство устарело. Восстановите доступ."
         break
+    case "consent_invalid":
+        text = "Не удалось подтвердить согласие. Повторите регистрацию."
+        break
+    case "legal_unavailable":
+    case "legal_documents_unavailable":
+        text = "Django недоступен. Документы и оплата временно не работают."
+        break
+    case "invalid_response":
+        text = "Сервер вернул неожиданный ответ. Повторите попытку."
+        break
+    case "unexpected_redirect":
+        text = "Сервер перенаправил запрос. Проверьте адрес API."
+        break
+    case "network_error":
+        text = "Нет соединения с Django. Проверьте интернет."
+        break
+    case "timeout":
+        text = "Django не ответил вовремя. Попробуйте ещё раз."
+        break
+    case "internal_error":
+        text = "Внутренняя ошибка Django. Попробуйте позже."
+        break
+    case "vault_unavailable":
+        text = "Не удалось открыть хранилище ключей. Аккаунт недоступен."
+        break
+    case "device_key_corrupt":
+        text = "Ключ устройства повреждён. Сбросьте локальные данные или восстановите доступ."
+        break
+    case "device_key_missing":
+        text = "Ключ устройства не найден. Восстановите доступ по словам."
+        break
+    case "no_device_key":
+        text = "Ключ устройства не найден. Восстановите доступ по словам."
+        break
     case "server_error":
         text = "Сервер не отвечает. Попробуйте ещё раз."
         break
@@ -645,13 +1012,23 @@ function errorText(code, message) {
         break
     }
 
+    var result = fallback
     if (text.length > 0) {
-        return text
+        result = text
     }
-    if (message && String(message).length > 0) {
-        return String(message)
+    else if (message && String(message).length > 0) {
+        result = String(message)
     }
-    return fallback
+
+    // Support and bug reports need the exact slug; the localized sentence
+    // alone hides which server/client branch failed.
+    var codeText = code ? String(code) : ""
+    var messageText = message ? String(message) : ""
+    if (codeText.length > 0 && result.indexOf(codeText) < 0 &&
+            messageText.indexOf(codeText) < 0) {
+        result = result + " [" + codeText + "]"
+    }
+    return result
 }
 
 // Error text with a short operation title so a banner never says just
@@ -676,6 +1053,14 @@ function opTitle(op) {
         return "Кошелёк"
     case "wallet_history":
         return "История пополнений"
+    case "gamification":
+        return "Достижения и награды"
+    case "account_summary":
+        return "Сводка аккаунта"
+    case "account_restore":
+        return "Восстановление аккаунта"
+    case "referral":
+        return "Приглашение друга"
     case "topup":
     case "intent":
         return "Пополнение"
@@ -684,8 +1069,7 @@ function opTitle(op) {
     case "session_start":
     case "session_current":
     case "session_stop":
-    case "session_extend":
-    case "session_reconnect":
+    case "session_connect":
         return "Сессия"
     case "queue":
     case "queue_join":

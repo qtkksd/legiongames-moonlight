@@ -104,9 +104,9 @@ public:
     // (LG_UPDATES_DISABLED). A disabled updater never executes anything.
     Q_INVOKABLE bool updatesEnabled() const { return !m_UpdatesDisabled; }
 
-    // False while any pinned signature key is not configured. In that state
-    // the updater fails closed: no manifest is trusted and no installer runs.
-    // Server policy and NetBird checks still work.
+    // False while either pinned signature key is still the placeholder. In
+    // that state the updater fails closed: no manifest is trusted, no
+    // installer runs. Server policy and NetBird checks still work.
     Q_INVOKABLE bool verificationConfigured() const;
 
     Q_INVOKABLE void setStreamActive(bool active);

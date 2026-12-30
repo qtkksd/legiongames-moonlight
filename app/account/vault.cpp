@@ -3,13 +3,14 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QSaveFile>
+#include <QSettings>
 #include <QStandardPaths>
 #include <QtDebug>
 
 #ifdef Q_OS_WIN32
 #include <windows.h>
 #include <wincrypt.h>
-#include <sddl.h>
 #elif defined(Q_OS_MACOS)
 #include <CoreFoundation/CoreFoundation.h>
 #include <Security/Security.h>
@@ -23,8 +24,17 @@
 
 namespace {
 
+#ifdef LG_STAGING_BUILD
+const char kServiceName[] = "ru.legiongames.moonlight.staging";
+const char kDpapiEntropy[] = "ru.legiongames.moonlight.staging/vault/v1";
+const char kVaultSettingsApplication[] = "MoonlightVaultStaging";
+const char kSecretSchemaName[] = "ru.legiongames.moonlight.staging.vault";
+#else
 const char kServiceName[] = "ru.legiongames.moonlight";
 const char kDpapiEntropy[] = "ru.legiongames.moonlight/vault/v1";
+const char kVaultSettingsApplication[] = "MoonlightVault";
+const char kSecretSchemaName[] = "ru.legiongames.moonlight.vault";
+#endif
 
 QString sanitizeName(const QString &name)
 {
@@ -77,51 +87,77 @@ public:
         }
         m_error.clear();
 
+        QByteArray fileBlob;
         QFile file(filePath(name));
-        if (!file.exists()) {
-            m_error = QStringLiteral("vault_missing");
-            return QByteArray();
+        if (file.exists()) {
+            if (file.open(QIODevice::ReadOnly)) {
+                fileBlob = file.readAll();
+                file.close();
+            }
+            else {
+                qWarning() << "Vault: cannot read DPAPI blob" << sanitizeName(name)
+                           << file.errorString();
+            }
         }
-        if (!file.open(QIODevice::ReadOnly)) {
-            m_error = QStringLiteral("vault_error");
-            qWarning() << "Vault: cannot read DPAPI blob" << sanitizeName(name)
-                       << file.errorString();
-            return QByteArray();
-        }
-        const QByteArray blob = file.readAll();
-        file.close();
+
+        auto readRegistry = [&]() -> QByteArray {
+            QSettings settings(QSettings::UserScope, QStringLiteral("LegionGames"),
+                               QString::fromLatin1(kVaultSettingsApplication));
+            return settings.value(registryKey(name)).toByteArray();
+        };
+
+        QByteArray blob = fileBlob;
         if (blob.isEmpty()) {
-            m_error = QStringLiteral("vault_error");
-            return QByteArray();
+            blob = readRegistry();
         }
 
-        DATA_BLOB in;
-        in.pbData = reinterpret_cast<BYTE *>(const_cast<char *>(blob.constData()));
-        in.cbData = static_cast<DWORD>(blob.size());
+        for (int attempt = 0; attempt < 2 && !blob.isEmpty(); ++attempt) {
+            DATA_BLOB in;
+            in.pbData = reinterpret_cast<BYTE *>(const_cast<char *>(blob.constData()));
+            in.cbData = static_cast<DWORD>(blob.size());
 
-        DATA_BLOB entropy = entropyBlob();
-        DATA_BLOB out;
-        out.pbData = nullptr;
-        out.cbData = 0;
+            DATA_BLOB entropy = entropyBlob();
+            DATA_BLOB out;
+            out.pbData = nullptr;
+            out.cbData = 0;
 
-        const BOOL okProtect = CryptUnprotectData(&in, nullptr, &entropy, nullptr, nullptr,
-                                                  CRYPTPROTECT_UI_FORBIDDEN, &out);
+            const BOOL okProtect = CryptUnprotectData(
+                &in, nullptr, &entropy, nullptr, nullptr,
+                CRYPTPROTECT_UI_FORBIDDEN, &out);
 
-        if (!okProtect) {
-            m_error = QStringLiteral("vault_unavailable");
+            if (okProtect) {
+                QByteArray plain(reinterpret_cast<const char *>(out.pbData),
+                                 static_cast<int>(out.cbData));
+                SecureZeroMemory(out.pbData, out.cbData);
+                LocalFree(out.pbData);
+
+                if (fileBlob != blob) {
+                    // Restore the missing/corrupt file from the registry copy.
+                    QDir().mkpath(directoryPath());
+                    QSaveFile restore(filePath(name));
+                    if (restore.open(QIODevice::WriteOnly) &&
+                        restore.write(blob) == blob.size()) {
+                        restore.commit();
+                        qWarning() << "Vault: restored" << sanitizeName(name)
+                                   << "from the registry copy";
+                    }
+                }
+
+                if (ok) {
+                    *ok = true;
+                }
+                return plain;
+            }
+
             qWarning() << "Vault: CryptUnprotectData failed" << GetLastError();
-            return QByteArray();
+            if (attempt == 0) {
+                blob = readRegistry();
+            }
         }
 
-        QByteArray plain(reinterpret_cast<const char *>(out.pbData),
-                         static_cast<int>(out.cbData));
-        SecureZeroMemory(out.pbData, out.cbData);
-        LocalFree(out.pbData);
-
-        if (ok) {
-            *ok = true;
-        }
-        return plain;
+        m_error = blob.isEmpty() ? QStringLiteral("vault_missing")
+                                 : QStringLiteral("vault_unavailable");
+        return QByteArray();
     }
 
     bool save(const QString &name, const QByteArray &data) override
@@ -149,42 +185,47 @@ public:
 
         QDir().mkpath(directoryPath());
         const QString path = filePath(name);
-        QFile file(path);
-        if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-            m_error = QStringLiteral("vault_error");
-            qWarning() << "Vault: cannot write DPAPI blob" << path << file.errorString();
-            SecureZeroMemory(out.pbData, out.cbData);
-            LocalFree(out.pbData);
-            return false;
-        }
-
-        const qint64 written = file.write(reinterpret_cast<const char *>(out.pbData),
-                                          static_cast<qint64>(out.cbData));
-        file.close();
+        const QByteArray blob(reinterpret_cast<const char *>(out.pbData),
+                              static_cast<int>(out.cbData));
         SecureZeroMemory(out.pbData, out.cbData);
         LocalFree(out.pbData);
 
-        if (written < 0) {
+        QSaveFile file(path);
+        if (!file.open(QIODevice::WriteOnly)) {
             m_error = QStringLiteral("vault_error");
-            QFile::remove(path);
+            qWarning() << "Vault: cannot write DPAPI blob" << path << file.errorString();
             return false;
         }
 
-        if (!restrictToCurrentUser(path)) {
-            // DPAPI already binds the blob to this Windows user. A protected
-            // DACL is defense-in-depth, but some filesystems and portable
-            // setups reject SetFileSecurityW; do not turn a readable vault
-            // into a failed account creation because of it.
-            qWarning() << "Vault: cannot restrict ACL on" << path
-                       << "- keeping the DPAPI-encrypted blob";
+        if (file.write(blob) != blob.size() || !file.commit()) {
+            m_error = QStringLiteral("vault_error");
+            qWarning() << "Vault: cannot commit DPAPI blob" << path << file.errorString();
+            file.cancelWriting();
+            return false;
         }
 
+        // A second copy in HKCU survives a deleted/redirected AppData file.
+        // It is the same DPAPI ciphertext, not plaintext.
+        QSettings settings(QSettings::UserScope, QStringLiteral("LegionGames"),
+                           QString::fromLatin1(kVaultSettingsApplication));
+        settings.setValue(registryKey(name), blob);
+        settings.sync();
+
+        // Do not apply an explicit protected DACL. DPAPI already binds the
+        // blob to the current Windows user, and a DACL created during an
+        // elevated first run can make the file unreadable on the next normal
+        // start. The inherited AppData ACL is sufficient for confidentiality.
         return true;
     }
 
     bool remove(const QString &name) override
     {
         m_error.clear();
+        QSettings settings(QSettings::UserScope, QStringLiteral("LegionGames"),
+                           QString::fromLatin1(kVaultSettingsApplication));
+        settings.remove(registryKey(name));
+        settings.sync();
+
         const QString path = filePath(name);
         if (!QFile::exists(path)) {
             return true;
@@ -197,6 +238,13 @@ public:
     }
 
 private:
+    static QString registryKey(const QString &name)
+    {
+        QString key = sanitizeName(name);
+        key.replace(QLatin1Char('.'), QLatin1Char('_'));
+        return QStringLiteral("vault/") + key;
+    }
+
     static QString directoryPath()
     {
         QString base = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
@@ -219,24 +267,6 @@ private:
         entropy.pbData = reinterpret_cast<BYTE *>(const_cast<char *>(kDpapiEntropy));
         entropy.cbData = static_cast<DWORD>(sizeof(kDpapiEntropy) - 1);
         return entropy;
-    }
-
-    static bool restrictToCurrentUser(const QString &path)
-    {
-        // Protected DACL granting full access to the file owner only. This
-        // removes inherited ACEs so other local users cannot read the blob.
-        PSECURITY_DESCRIPTOR sd = nullptr;
-        if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                L"D:P(A;;FA;;;OW)", SDDL_REVISION_1, &sd, nullptr)) {
-            return false;
-        }
-
-        const BOOL ok = SetFileSecurityW(reinterpret_cast<LPCWSTR>(path.utf16()),
-                                         DACL_SECURITY_INFORMATION |
-                                             PROTECTED_DACL_SECURITY_INFORMATION,
-                                         sd);
-        LocalFree(sd);
-        return ok != FALSE;
     }
 
     QString m_error;
@@ -508,7 +538,7 @@ private:
     static const SecretSchema *schema()
     {
         static const SecretSchema vaultSchema = {
-            const_cast<gchar *>("ru.legiongames.moonlight.vault"),
+            const_cast<gchar *>(kSecretSchemaName),
             SECRET_SCHEMA_NONE,
             {
                 { "name", SECRET_SCHEMA_ATTRIBUTE_STRING },
@@ -601,21 +631,37 @@ QByteArray Vault::load(const QString &name, bool *ok)
 
     bool loaded = false;
     const QByteArray data = m_backend->load(name, &loaded);
-    if (!loaded) {
-        QString code = m_backend->lastErrorCode();
-        if (code.isEmpty()) {
-            code = QStringLiteral("vault_error");
+    if (loaded) {
+        m_lastErrorCode.clear();
+        m_lastErrorMessage.clear();
+        if (ok) {
+            *ok = true;
         }
-        setError(code);
-        return QByteArray();
+        return data;
     }
 
-    m_lastErrorCode.clear();
-    m_lastErrorMessage.clear();
-    if (ok) {
-        *ok = true;
+    // A corrupt or partially written primary blob must not strand the account.
+    // The backup is written with the same DPAPI/OS protection.
+    const QString backup = name + QStringLiteral(".bak");
+    bool backupLoaded = false;
+    const QByteArray backupData = m_backend->load(backup, &backupLoaded);
+    if (backupLoaded) {
+        qWarning() << "Vault: recovered" << name << "from backup";
+        m_backend->save(name, backupData);
+        m_lastErrorCode.clear();
+        m_lastErrorMessage.clear();
+        if (ok) {
+            *ok = true;
+        }
+        return backupData;
     }
-    return data;
+
+    QString code = m_backend->lastErrorCode();
+    if (code.isEmpty()) {
+        code = QStringLiteral("vault_error");
+    }
+    setError(code);
+    return QByteArray();
 }
 
 bool Vault::save(const QString &name, const QByteArray &data)
@@ -635,6 +681,13 @@ bool Vault::save(const QString &name, const QByteArray &data)
         return false;
     }
 
+    // Keep a second copy for recovery from a truncated primary blob. A failed
+    // backup must not fail the primary write.
+    if (!m_backend->save(name + QStringLiteral(".bak"), data)) {
+        qWarning() << "Vault: cannot write backup for" << name
+                   << m_backend->lastErrorCode();
+    }
+
     m_lastErrorCode.clear();
     m_lastErrorMessage.clear();
     return true;
@@ -648,6 +701,7 @@ bool Vault::remove(const QString &name)
         return false;
     }
 
+    m_backend->remove(name + QStringLiteral(".bak"));
     if (!m_backend->remove(name)) {
         QString code = m_backend->lastErrorCode();
         if (code.isEmpty()) {

@@ -80,6 +80,14 @@ jobs:
 
       - name: Build Package
         shell: pwsh
+        env:
+          # Optional macOS signing/notarization configuration, consumed by
+          # scripts/generate-dmg.sh. When unset, the build produces unsigned
+          # artifacts. Identity names are repository variables (not secrets);
+          # notarization credentials live in the runner's keychain profile.
+          SIGNING_IDENTITY: ${{ vars.MACOS_SIGNING_IDENTITY }}
+          INSTALLER_SIGNING_IDENTITY: ${{ vars.MACOS_INSTALLER_SIGNING_IDENTITY }}
+          NOTARY_KEYCHAIN_PROFILE: ${{ vars.MACOS_NOTARY_KEYCHAIN_PROFILE }}
         run: |
           if ($Env:RUNNER_OS -eq "Windows") {
             cmd /c scripts\generate-bundle.bat Release
@@ -117,6 +125,15 @@ jobs:
         with:
           name: Moonlight-${{ runner.os }}-${{ env.CI_VERSION }}
           path: build/installer-Release/*.dmg
+          compression-level: 0
+          if-no-files-found: error
+
+      - name: Upload Installer (macOS)
+        uses: actions/upload-artifact@v5
+        if: runner.os == 'macOS'
+        with:
+          name: Moonlight-macOS-Installer-${{ env.CI_VERSION }}
+          path: build/installer-Release/*.pkg
           compression-level: 0
           if-no-files-found: error
 

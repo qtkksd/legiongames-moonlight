@@ -16,6 +16,9 @@ class ComputerModel : public QAbstractListModel
         WakeableRole,
         StatusUnknownRole,
         ServerSupportedRole,
+        AddressRole,
+        UuidRole,
+        LegionRole,
         DetailsRole
     };
 
@@ -32,6 +35,7 @@ public:
     virtual QHash<int, QByteArray> roleNames() const override;
 
     Q_INVOKABLE void deleteComputer(int computerIndex);
+    Q_INVOKABLE void deleteComputerByUuid(const QString &uuid);
 
     // Remove every discovered Legion PC (host on the Legion NetBird subnet),
     // updating the model so no stale/dangling entries remain. Used at the start
@@ -47,6 +51,10 @@ public:
     Q_INVOKABLE void wakeComputer(int computerIndex);
 
     Q_INVOKABLE void renameComputer(int computerIndex, QString name);
+
+    // Resolve a discovered host by stable UUID or by any known address.
+    // Returns -1 when it is not in the current model.
+    Q_INVOKABLE int indexOfHost(const QString &uuid, const QString &address) const;
 
     Q_INVOKABLE Session* createSessionForCurrentGame(int computerIndex);
 

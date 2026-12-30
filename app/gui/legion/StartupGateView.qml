@@ -370,6 +370,7 @@ LegionView {
         visible: !gate.updateGate &&
                  (gate.serverErrorCode === "client_update_required" ||
                   gate.serverErrorCode === "netbird_update_required")
+        tone: "warning"
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom

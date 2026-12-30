@@ -3,6 +3,7 @@ import QtQuick.Controls 2.2
 import QtQuick.Layouts 1.3
 
 import "Api.js" as Api
+import "Notice.js" as Notice
 import "Theme.js" as Theme
 
 // Public club catalog. Read-only data from the server: prices, availability
@@ -12,16 +13,65 @@ LegionView {
 
     property bool onlyAvailable: false
 
-    readonly property var rows: Api.sortClubs(shell ? shell.catalog : [])
+    readonly property var allRows: Api.sortClubs(shell ? shell.catalog : [])
+    readonly property var rows: {
+        if (!onlyAvailable) {
+            return allRows
+        }
+        var filtered = []
+        for (var i = 0; i < allRows.length; i++) {
+            var club = allRows[i]
+            if (Api.isClubOpen(club) && Number(club.free_units || 0) > 0) {
+                filtered.push(club)
+            }
+        }
+        return filtered
+    }
     readonly property string updatedAt: shell ? shell.catalogAt : ""
     readonly property bool stale: Theme.isStale(updatedAt.length > 0 ? updatedAt : catalogUpdatedAt)
     readonly property string loadErrorCode: shell ? shell.catalogErrorCode : ""
     readonly property string loadErrorMessage: shell ? shell.catalogErrorMessage : ""
     readonly property bool loading: shell ? shell.catalogLoading : false
+    readonly property bool djangoDown: Notice.isDjangoDown(loadErrorCode)
+    readonly property bool rateLimited: loadErrorCode === "rate_limited"
+
+    property int page: 0
+    readonly property int pageSize: 10
+    readonly property int pageCount: Math.max(1, Math.ceil(rows.length / pageSize))
+    readonly property var visibleRows: rows.slice(page * pageSize, (page + 1) * pageSize)
+
+    function previousPage() {
+        if (page <= 0) {
+            return
+        }
+        page -= 1
+        clubList.currentIndex = 0
+        clubList.positionViewAtBeginning()
+    }
+
+    function nextPage() {
+        if (page >= pageCount - 1) {
+            return
+        }
+        page += 1
+        clubList.currentIndex = 0
+        clubList.positionViewAtBeginning()
+    }
+
+    Component.onCompleted: pageScroll = clubList
+
+    onRowsChanged: {
+        page = Math.min(page, pageCount - 1)
+        clubList.currentIndex = 0
+    }
+    onOnlyAvailableChanged: {
+        page = 0
+        clubList.currentIndex = 0
+    }
 
     function activate() {
         if (shell) {
-            shell.loadCatalog(onlyAvailable)
+            shell.loadCatalog(false)
         }
     }
 
@@ -31,7 +81,7 @@ LegionView {
 
     function refresh() {
         if (shell) {
-            shell.loadCatalog(onlyAvailable)
+            shell.loadCatalog(false, true)
         }
     }
 
@@ -69,7 +119,6 @@ LegionView {
             checked: clubs.onlyAvailable
             onToggled: {
                 clubs.onlyAvailable = checked
-                clubs.refresh()
             }
         }
 
@@ -112,7 +161,8 @@ LegionView {
         ErrorBanner {
             Layout.fillWidth: true
             Layout.preferredHeight: implicitHeight
-            visible: clubs.loadErrorCode.length > 0
+            visible: clubs.loadErrorCode.length > 0 && !clubs.djangoDown &&
+                     !clubs.rateLimited
             text: Api.errorTextFor("clubs", clubs.loadErrorCode, clubs.loadErrorMessage)
             canRetry: true
             onRetry: clubs.refresh()
@@ -122,6 +172,7 @@ LegionView {
             Layout.fillWidth: true
             Layout.preferredHeight: implicitHeight
             visible: clubs.stale && clubs.rows.length > 0
+            tone: "warning"
             text: qsTr("Данные устарели. Обновите список.")
             detail: qsTr("Цены и доступность показаны по состоянию на %1. Запуск и оплата отключены.").arg(Theme.timeText(updatedAt))
             canRetry: true
@@ -134,13 +185,19 @@ LegionView {
             Layout.fillHeight: true
             clip: true
             spacing: Theme.spaceM
-            model: clubs.rows
+            model: clubs.visibleRows
             currentIndex: 0
             boundsBehavior: Flickable.StopAtBounds
-            ScrollBar.vertical: ScrollBar {}
+            rightMargin: Theme.scrollbarGutter
+            ScrollBar.vertical: LegionScrollBar {
+                parent: clubList
+                x: clubList.mirrored ? 0 : clubList.width - width
+                y: 0
+                height: clubList.height
+            }
 
             delegate: ClubCard {
-                width: clubList.width
+                width: clubList.width - Theme.scrollbarGutter
                 height: 124
                 club: modelData
                 stale: clubs.stale
@@ -161,6 +218,16 @@ LegionView {
                     currentItem.activated()
                 }
             }
+        }
+
+        PageFooter {
+            Layout.fillWidth: true
+            page: clubs.page
+            pageCount: clubs.pageCount
+            pageSize: clubs.pageSize
+            total: clubs.rows.length
+            onPrevious: clubs.previousPage()
+            onNext: clubs.nextPage()
         }
     }
 

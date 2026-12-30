@@ -9,6 +9,8 @@ import StreamingPreferences 1.0
 import SystemProperties 1.0
 import SdlGamepadKeyNavigation 1.0
 
+import "legion" as Legion
+
 CenteredGridView {
     property ComputerModel computerModel : createModel()
 
@@ -33,31 +35,9 @@ CenteredGridView {
         z: -1
         opacity: 0.08
 
-        Image {
+        LogoWheel {
             id: backgroundWheel
             anchors.fill: parent
-            source: "qrc:/res/logo_wheel.svg"
-            fillMode: Image.PreserveAspectFit
-            smooth: true
-
-            // Matches the website keyframes exactly: hold ~10s, then snap 60°
-            // with the CSS default `ease` timing (cubic-bezier(0.25, 0.1, 0.25, 1)),
-            // six times (one full turn every 72s).
-            SequentialAnimation on rotation {
-                loops: Animation.Infinite
-                PauseAnimation { duration: 10000 }
-                NumberAnimation { from: 0;   to: 60;  duration: 2000; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.25, 0.1, 0.25, 1.0, 1.0, 1.0] }
-                PauseAnimation { duration: 10000 }
-                NumberAnimation { from: 60;  to: 120; duration: 2000; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.25, 0.1, 0.25, 1.0, 1.0, 1.0] }
-                PauseAnimation { duration: 10000 }
-                NumberAnimation { from: 120; to: 180; duration: 2000; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.25, 0.1, 0.25, 1.0, 1.0, 1.0] }
-                PauseAnimation { duration: 10000 }
-                NumberAnimation { from: 180; to: 240; duration: 2000; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.25, 0.1, 0.25, 1.0, 1.0, 1.0] }
-                PauseAnimation { duration: 10000 }
-                NumberAnimation { from: 240; to: 300; duration: 2000; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.25, 0.1, 0.25, 1.0, 1.0, 1.0] }
-                PauseAnimation { duration: 10000 }
-                NumberAnimation { from: 300; to: 360; duration: 2000; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.25, 0.1, 0.25, 1.0, 1.0, 1.0] }
-            }
         }
 
         Image {
@@ -130,11 +110,6 @@ CenteredGridView {
         return model
     }
 
-    function openConnectDialog()
-    {
-        connectCodeDialog.open()
-    }
-
     Column {
         anchors.centerIn: parent
         spacing: 20
@@ -158,12 +133,6 @@ CenteredGridView {
                 verticalAlignment: Text.AlignVCenter
                 wrapMode: Text.Wrap
             }
-        }
-
-        Button {
-            anchors.horizontalCenter: parent.horizontalCenter
-            text: qsTr("Ввести код подключения")
-            onClicked: pcGrid.openConnectDialog()
         }
     }
 
@@ -368,6 +337,7 @@ CenteredGridView {
     NavigableMessageDialog {
         id: deletePcDialog
         // don't allow edits to the rest of the window while open
+        destructive: true
         property int pcIndex : -1
         property string pcName : ""
         text: qsTr("Are you sure you want to remove '%1'?").arg(pcName)
@@ -463,210 +433,5 @@ CenteredGridView {
         standardButtons: Dialog.Ok
     }
 
-    // LegionGames one-time-code connect flow
-    NavigableDialog {
-        id: connectCodeDialog
-
-        property bool connecting: false
-        property bool done: false
-        property int progress: 0
-
-        // Fixed size so the code-entry view and the progress view are exactly
-        // the same box (no resize when switching, bar matches the field width).
-        width: 420
-        height: 320
-
-        title: qsTr("Подключение по коду")
-        // Custom footer buttons (below). Do NOT use standardButtons / Dialog.accept():
-        // accept() closes the dialog the instant the code is submitted, so the
-        // progress view would only flash for a split second.
-        standardButtons: Dialog.NoButton
-        closePolicy: connecting ? Popup.NoAutoClose : Popup.CloseOnEscape
-
-        function startConnect() {
-            if (connectCodeField.text.length > 0) {
-                // Step 1: clear previously-discovered Legion PCs (stale/dup
-                // entries) from the model before starting the connect flow.
-                pcGrid.computerModel.removeDiscoveredComputers()
-                connecting = true
-                connectCodeStatus.color = "#f0a500"
-                connectCodeStatus.text = qsTr("Проверка кода...")
-                ComputerManager.startLegionConnect(connectCodeField.text)
-            }
-        }
-
-        onOpened: {
-            connectCodeField.text = ""
-            connectCodeStatus.text = ""
-            connectCodeStatus.color = "#f0a500"
-            connecting = false
-            done = false
-            progress = 0
-            connectCodeField.forceActiveFocus()
-        }
-
-        // Fixed-size, centered content box. The inner ColumnLayout has a fixed
-        // width (360) so the layout never grows/shrinks with the status text;
-        // fill-height spacers keep the group vertically centered.
-        contentItem: Item {
-            implicitWidth: connectCodeDialog.availableWidth
-            implicitHeight: connectCodeDialog.availableHeight
-
-            ColumnLayout {
-                anchors.centerIn: parent
-                width: 360
-                height: parent.height
-                spacing: 12
-
-                Item { Layout.fillHeight: true }
-
-                Label {
-                    visible: !connectCodeDialog.connecting
-                    text: qsTr("Введите код подключения с сайта LegionGames:")
-                    font.bold: true
-                    wrapMode: Text.Wrap
-                    Layout.fillWidth: true
-                }
-
-                TextField {
-                    id: connectCodeField
-                    visible: !connectCodeDialog.connecting
-                    Layout.fillWidth: true
-                    focus: true
-                    enabled: !connectCodeDialog.connecting
-                    Keys.onReturnPressed: connectCodeDialog.startConnect()
-                    Keys.onEnterPressed: connectCodeDialog.startConnect()
-                }
-
-                // Larger spinner logo shown while connecting: same alien + spinning
-                // wheel as the list background, only scaled down — the animation is
-                // identical (hold ~10s, snap 60° six times).
-                Item {
-                    visible: connectCodeDialog.connecting
-                    Layout.alignment: Qt.AlignHCenter
-                    Layout.preferredWidth: 120
-                    Layout.preferredHeight: 120
-
-                    Image {
-                        anchors.fill: parent
-                        source: "qrc:/res/logo_wheel.svg"
-                        fillMode: Image.PreserveAspectFit
-                        smooth: true
-
-                        SequentialAnimation on rotation {
-                            loops: Animation.Infinite
-                            PauseAnimation { duration: 10000 }
-                            NumberAnimation { from: 0;   to: 60;  duration: 2000; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.25, 0.1, 0.25, 1.0, 1.0, 1.0] }
-                            PauseAnimation { duration: 10000 }
-                            NumberAnimation { from: 60;  to: 120; duration: 2000; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.25, 0.1, 0.25, 1.0, 1.0, 1.0] }
-                            PauseAnimation { duration: 10000 }
-                            NumberAnimation { from: 120; to: 180; duration: 2000; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.25, 0.1, 0.25, 1.0, 1.0, 1.0] }
-                            PauseAnimation { duration: 10000 }
-                            NumberAnimation { from: 180; to: 240; duration: 2000; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.25, 0.1, 0.25, 1.0, 1.0, 1.0] }
-                            PauseAnimation { duration: 10000 }
-                            NumberAnimation { from: 240; to: 300; duration: 2000; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.25, 0.1, 0.25, 1.0, 1.0, 1.0] }
-                            PauseAnimation { duration: 10000 }
-                            NumberAnimation { from: 300; to: 360; duration: 2000; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.25, 0.1, 0.25, 1.0, 1.0, 1.0] }
-                        }
-                    }
-
-                    Image {
-                        anchors.fill: parent
-                        source: "qrc:/res/logo_alien.svg"
-                        fillMode: Image.PreserveAspectFit
-                        smooth: true
-                    }
-                }
-
-                // Progress bar in the LegionGames palette (accent #c92a2a on a
-                // dark track). Driven by LegionConnect::progress.
-                ProgressBar {
-                    id: connectProgressBar
-                    visible: connectCodeDialog.connecting
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: 8
-                    from: 0
-                    to: 100
-                    value: connectCodeDialog.progress
-
-                    background: Rectangle {
-                        implicitHeight: 8
-                        radius: 4
-                        color: "#1a1a1a"
-                        border.color: "#3a3a3a"
-                        border.width: 1
-                    }
-
-                    contentItem: Item {
-                        Rectangle {
-                            width: connectProgressBar.visualPosition * parent.width
-                            height: parent.height
-                            radius: 4
-                            color: "#c92a2a"
-                        }
-                    }
-                }
-
-                Label {
-                    id: connectCodeStatus
-                    color: "#f0a500"
-                    Layout.fillWidth: true
-                    wrapMode: Text.Wrap
-                    horizontalAlignment: connectCodeDialog.connecting
-                                         ? Text.AlignHCenter : Text.AlignLeft
-                }
-
-                RowLayout {
-                    visible: !connectCodeDialog.connecting
-                    Layout.fillWidth: true
-                    spacing: 8
-
-                    Item { Layout.fillWidth: true }
-
-                    Button {
-                        text: qsTr("Отмена")
-                        onClicked: connectCodeDialog.close()
-                    }
-
-                    Button {
-                        text: qsTr("Подключить")
-                        enabled: connectCodeField.text.length > 0
-                        onClicked: connectCodeDialog.startConnect()
-                    }
-                }
-
-                Item { Layout.fillHeight: true }
-            }
-
-            Connections {
-                target: ComputerManager
-
-                function onLegionConnectStatus(message) {
-                    connectCodeStatus.text = message
-                }
-
-                function onLegionConnectProgress(percent) {
-                    connectCodeDialog.progress = percent
-                }
-
-                function onLegionConnectFailed(error) {
-                    connectCodeDialog.connecting = false
-                    connectCodeStatus.color = "#c92a2a"
-                    connectCodeStatus.text = error
-                }
-
-                function onLegionConnectSucceeded() {
-                    // auth done: complete the bar and close immediately so the
-                    // modal never lingers (a 400ms timer + a slow server relay
-                    // previously left it locked at 100%).
-                    connectCodeDialog.connecting = false
-                    connectCodeDialog.done = true
-                    connectCodeDialog.progress = 100
-                    connectCodeDialog.close()
-                }
-            }
-        }
-    }
-
-    ScrollBar.vertical: ScrollBar {}
+    ScrollBar.vertical: Legion.LegionScrollBar { }
 }

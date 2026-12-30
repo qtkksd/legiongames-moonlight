@@ -16,6 +16,10 @@ LegionView {
 
     readonly property bool reconsent: purpose === "reconsent"
     readonly property bool wordsPending: !reconsent && onboardingStep === "words"
+    // A local account record exists but the device key could not be loaded.
+    // Do not offer account creation again: that would create a duplicate
+    // server account. Recovery is the only safe path.
+    readonly property bool keyLost: appState === "no_account" && handle.length > 0
 
     property bool agreementChecked: false
     property bool pdnChecked: false
@@ -33,7 +37,12 @@ LegionView {
                                   ? api.suggestedDeviceLabel
                                   : qsTr("Мой компьютер")
 
-    readonly property bool canRegister: agreementChecked && pdnChecked &&
+    // Optional referral attribution. A deep link pre-fills this value; the
+    // field stays editable and the code is sent only inside the signed
+    // registration consent payload.
+    property string referralCode: (api && api.referralCode) ? String(api.referralCode) : ""
+
+    readonly property bool canRegister: !keyLost && agreementChecked && pdnChecked &&
                                         deviceLabel.trim().length > 0 &&
                                         !submitting && !serverBusy
 
@@ -43,32 +52,39 @@ LegionView {
                                             : qsTr("Сервис предназначен для лиц старше 18 лет.")
 
     function activate() {
-        if (!wordsPending) {
+        if (!wordsPending && !keyLost) {
             agreementBox.forceActiveFocus()
         }
     }
 
     function focusFirst() {
-        if (!wordsPending) {
+        if (keyLost) {
+            recoveryButton.forceActiveFocus()
+        }
+        else if (wordsPending) {
+            if (onboarding.words.length > 0) {
+                wordsConfirmButton.forceActiveFocus()
+            }
+            else {
+                wordsReissueButton.forceActiveFocus()
+            }
+        }
+        else {
             agreementBox.forceActiveFocus()
         }
     }
 
     function submit() {
+        if (wordsPending) {
+            return
+        }
         if (reconsent) {
             if (!agreementChecked || !pdnChecked) {
                 return
             }
+            // setConsent auto-submits for an existing account. Do not call
+            // submitConsent again: that would post the same consent twice.
             Api.setConsent(api, true, true)
-            // submitConsent is the dedicated invokable; retryFailedStep keeps
-            // older builds working.
-            if (!Api.submitConsent(api)) {
-                Api.retryFailedStep(api)
-            }
-            Api.refreshMe(api)
-            if (shell) {
-                shell.reconsentVisible = false
-            }
             return
         }
         if (!canRegister) {
@@ -77,6 +93,9 @@ LegionView {
         clearError()
         submitting = true
         Api.setConsent(api, true, true)
+        if (!Api.setReferralCode(api, referralCode.trim())) {
+            // Older backend: registration still works without attribution.
+        }
         if (!Api.register(api, deviceLabel.trim())) {
             submitting = false
             showError("unsupported_capability", "", "register")
@@ -103,6 +122,16 @@ LegionView {
         function onStateChanged() {
             if (onboarding.appState === "signed_in") {
                 onboarding.submitting = false
+            }
+        }
+
+        function onReferralCodeChanged() {
+            var incoming = onboarding.api ? String(onboarding.api.referralCode || "") : ""
+            if (incoming.length > 0 && incoming !== onboarding.referralCode) {
+                onboarding.referralCode = incoming
+                if (referralField) {
+                    referralField.text = incoming
+                }
             }
         }
     }
@@ -136,7 +165,7 @@ LegionView {
                         Layout.fillWidth: true
                         text: qsTr("LegionGames")
                         color: Theme.accent
-                        font.pointSize: Theme.fontTitle + 2
+                        font.pointSize: Theme.fontTitle
                         font.bold: true
                     }
 
@@ -144,27 +173,78 @@ LegionView {
                         text: onboarding.reconsent ? qsTr("Документы обновились")
                                                    : qsTr("Шаг 1 из 2")
                         color: Theme.textMuted
-                        font.pointSize: Theme.fontSmall + 1
+                        font.pointSize: Theme.fontSmall
                     }
                 }
 
                 Label {
                     Layout.fillWidth: true
-                    text: onboarding.reconsent ? qsTr("Примите обновлённые документы")
-                                               : qsTr("Создание аккаунта")
+                    text: onboarding.keyLost
+                          ? qsTr("Восстановление доступа")
+                          : (onboarding.reconsent
+                             ? qsTr("Примите обновлённые документы")
+                             : qsTr("Создание аккаунта"))
                     color: Theme.text
-                    font.pointSize: Theme.fontHero + 4
+                    font.pointSize: Theme.fontHero
                     font.bold: true
                     wrapMode: Text.Wrap
+                }
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    visible: onboarding.keyLost
+                    spacing: Theme.spaceS
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("Аккаунт %1 уже создан на этом ПК.").arg(onboarding.handle)
+                        color: Theme.text
+                        font.pointSize: Theme.fontSubtitle
+                        wrapMode: Text.Wrap
+                    }
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("Ключ устройства не загрузился. Восстановите доступ по восьми " +
+                                   "словам — новый аккаунт создавать не нужно.")
+                        color: Theme.warning
+                        font.pointSize: Theme.fontSubtitle
+                        wrapMode: Text.Wrap
+                    }
+
+                    Label {
+                        Layout.fillWidth: true
+                        visible: onboarding.serverErrorCode.length > 0
+                        text: qsTr("Код: %1").arg(onboarding.serverErrorCode)
+                        color: Theme.textDim
+                        font.pointSize: Theme.fontSmall
+                    }
+
+                    SelectableText {
+                        Layout.fillWidth: true
+                        visible: onboarding.vaultPath.length > 0
+                        text: onboarding.vaultPath
+                        color: Theme.textDim
+                        font.pointSize: Theme.fontSmall
+                        font.family: "monospace"
+                        wrapMode: TextEdit.WrapAnywhere
+                    }
+
+                    LegionButton {
+                        kind: "secondary"
+                        compact: true
+                        text: qsTr("Открыть папку хранилища")
+                        onClicked: Api.openVaultFolder(onboarding.api)
+                    }
                 }
 
                 Label {
                     Layout.fillWidth: true
                     visible: !onboarding.reconsent && !onboarding.wordsPending
-                    text: qsTr("Аккаунт создаётся в этом браузере. Логина и пароля нет — " +
+                    text: qsTr("Аккаунт создаётся в приложении. Логина и пароля нет — " +
                                "только ключ устройства и 8 слов восстановления.")
                     color: Theme.textMuted
-                    font.pointSize: Theme.fontBody + 3
+                    font.pointSize: Theme.fontSubtitle
                     wrapMode: Text.Wrap
                 }
 
@@ -192,17 +272,48 @@ LegionView {
                         wrapMode: Text.Wrap
                     }
 
+                    Label {
+                        Layout.fillWidth: true
+                        visible: onboarding.words.length > 0
+                        text: qsTr("Ваши слова восстановления:")
+                        color: Theme.text
+                        font.pointSize: Theme.fontSubtitle
+                        font.bold: true
+                    }
+
+                    Repeater {
+                        model: onboarding.words
+
+                        delegate: SelectableText {
+                            Layout.fillWidth: true
+                            text: (index + 1) + ". " + modelData
+                            color: Theme.text
+                            font.pointSize: Theme.fontTitle
+                            font.family: "monospace"
+                            wrapMode: TextEdit.NoWrap
+                        }
+                    }
+
                     LegionButton {
-                        kind: "primary"
+                        id: wordsReissueButton
+                        kind: onboarding.words.length > 0 ? "secondary" : "primary"
                         text: qsTr("Показать набор ещё раз")
                         onClicked: Api.reissueWords(onboarding.api)
+                    }
+
+                    LegionButton {
+                        id: wordsConfirmButton
+                        kind: "primary"
+                        visible: onboarding.words.length > 0
+                        text: qsTr("Я сохранил слова")
+                        onClicked: Api.confirmWordsSaved(onboarding.api)
                     }
                 }
 
                 // ---- consent form ----------------------------------------
                 ColumnLayout {
                     Layout.fillWidth: true
-                    visible: !onboarding.wordsPending
+                    visible: !onboarding.wordsPending && !onboarding.keyLost
                     spacing: Theme.spaceM
 
                     RowLayout {
@@ -223,7 +334,7 @@ LegionView {
                             text: qsTr("Я принимаю <a href=\"%1\">пользовательское соглашение</a>.")
                                       .arg(onboarding.agreementDocUrl)
                             color: Theme.text
-                            font.pointSize: Theme.fontBody + 3
+                            font.pointSize: Theme.fontSubtitle
                             wrapMode: Text.Wrap
                             onLinkActivated: onboarding.openUrl(link)
                         }
@@ -238,39 +349,60 @@ LegionView {
                             Layout.alignment: Qt.AlignTop
                             checked: onboarding.pdnChecked
                             onToggled: onboarding.pdnChecked = checked
-                            Accessible.name: qsTr("Я принимаю политику обработки ПДн и даю согласие на обработку")
+                            Accessible.name: qsTr("Я даю согласие на обработку персональных данных")
                         }
 
                         Text {
                             Layout.fillWidth: true
                             textFormat: Text.RichText
-                            text: qsTr("Я принимаю <a href=\"%1\">политику обработки ПДн</a> " +
-                                       "и даю <a href=\"%2\">согласие на обработку</a>.")
-                                      .arg(onboarding.policyDocUrl)
+                            text: qsTr("Я даю <a href=\"%1\">согласие на обработку " +
+                                       "персональных данных</a>.")
                                       .arg(onboarding.consentDocUrl)
                             color: Theme.text
-                            font.pointSize: Theme.fontBody + 3
+                            font.pointSize: Theme.fontSubtitle
                             wrapMode: Text.Wrap
                             onLinkActivated: onboarding.openUrl(link)
                         }
+                    }
+
+                    // The Policy is information, not a third consent document.
+                    Text {
+                        Layout.fillWidth: true
+                        textFormat: Text.RichText
+                        text: qsTr("<a href=\"%1\">Политика обработки персональных данных</a> — " +
+                                   "информационный документ, отдельного согласия не требует.")
+                                      .arg(onboarding.policyDocUrl)
+                        color: Theme.textMuted
+                        font.pointSize: Theme.fontBody
+                        wrapMode: Text.Wrap
+                        onLinkActivated: onboarding.openUrl(link)
                     }
 
                     Label {
                         Layout.fillWidth: true
                         text: onboarding.ageNoticeText
                         color: Theme.textMuted
-                        font.pointSize: Theme.fontSmall + 2
+                        font.pointSize: Theme.fontBody
                         wrapMode: Text.Wrap
                     }
 
                     LegionButton {
+                        id: siteLink
                         Layout.alignment: Qt.AlignLeft
                         kind: "ghost"
                         compact: true
                         text: qsTr("Открыть сайт legiongames.ru")
                         background: Rectangle {
+                            radius: Theme.radiusM
                             color: Theme.bg
-                            border.width: 0
+                            border.width: 1
+                            border.color: siteLink.hovered ? Theme.accent : "transparent"
+                            Behavior on border.color {
+                                ColorAnimation {
+                                    duration: 180
+                                    easing.type: Easing.OutCubic
+                                }
+                            }
                         }
                         onClicked: onboarding.openUrl("https://legiongames.ru/")
                     }
@@ -279,13 +411,14 @@ LegionView {
                 // ---- device label ----------------------------------------
                 ColumnLayout {
                     Layout.fillWidth: true
-                    visible: !onboarding.reconsent && !onboarding.wordsPending
+                    visible: !onboarding.reconsent && !onboarding.wordsPending &&
+                             !onboarding.keyLost
                     spacing: Theme.spaceXs
 
                     Label {
                         text: qsTr("Имя этого компьютера")
                         color: Theme.textMuted
-                        font.pointSize: Theme.fontSmall + 2
+                        font.pointSize: Theme.fontBody
                     }
 
                     TextField {
@@ -293,20 +426,57 @@ LegionView {
                         Layout.fillWidth: true
                         text: onboarding.deviceLabel
                         maximumLength: 32
-                        font.pointSize: Theme.fontBody + 2
+                        font.pointSize: Theme.fontSubtitle
                         onTextChanged: onboarding.deviceLabel = text
                         Keys.onReturnPressed: onboarding.submit()
                         Keys.onEnterPressed: onboarding.submit()
+                    }
+
+                    Label {
+                        text: qsTr("Код приглашения (необязательно)")
+                        color: Theme.textMuted
+                        font.pointSize: Theme.fontBody
+                    }
+
+                    TextField {
+                        id: referralField
+                        Layout.fillWidth: true
+                        text: onboarding.referralCode
+                        placeholderText: qsTr("Если друг поделился кодом")
+                        maximumLength: 32
+                        font.pointSize: Theme.fontSubtitle
+                        inputMethodHints: Qt.ImhLatinOnly | Qt.ImhUppercaseOnly
+                        onTextChanged: onboarding.referralCode = text
+                        Keys.onReturnPressed: onboarding.submit()
+                        Keys.onEnterPressed: onboarding.submit()
+                    }
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: qsTr("Код пригласившего друга начисляет награду после первого пополнения.")
+                        color: Theme.textDim
+                        font.pointSize: Theme.fontSmall
+                        wrapMode: Text.Wrap
                     }
                 }
 
                 ErrorBanner {
                     Layout.fillWidth: true
-                    visible: onboarding.hasError
+                    visible: onboarding.hasInlineError
+                    tone: onboarding.errorTone
                     text: onboarding.errorText
                     detail: onboarding.serverError
                     canRetry: true
                     onRetry: onboarding.submit()
+                }
+
+                LegionButton {
+                    Layout.fillWidth: true
+                    visible: onboarding.errorCode === "device_key_corrupt" ||
+                             onboarding.keyLost
+                    kind: "secondary"
+                    text: qsTr("Сбросить локальные данные")
+                    onClicked: Api.resetLocalAccount(onboarding.api)
                 }
 
                 RowLayout {
@@ -325,12 +495,13 @@ LegionView {
                         visible: onboarding.submitting || onboarding.serverBusy
                         text: qsTr("Создаём ключ и аккаунт…")
                         color: Theme.textMuted
-                        font.pointSize: Theme.fontSmall + 2
+                        font.pointSize: Theme.fontBody
                     }
 
                     Item { Layout.fillWidth: true }
 
                     LegionButton {
+                        id: recoveryButton
                         kind: "ghost"
                         visible: !onboarding.reconsent && !onboarding.wordsPending
                         text: qsTr("Восстановить доступ")
@@ -343,7 +514,8 @@ LegionView {
 
                     LegionButton {
                         kind: "ghost"
-                        visible: !onboarding.reconsent && !onboarding.wordsPending
+                        visible: !onboarding.reconsent && !onboarding.wordsPending &&
+                                 !onboarding.keyLost
                         text: qsTr("У меня уже есть аккаунт")
                         onClicked: Api.login(onboarding.api)
                     }
@@ -351,7 +523,8 @@ LegionView {
                     LegionButton {
                         id: primaryButton
                         kind: "primary"
-                        focus: !onboarding.wordsPending
+                        visible: !onboarding.keyLost && !onboarding.wordsPending
+                        focus: !onboarding.wordsPending && !onboarding.keyLost
                         enabled: onboarding.reconsent
                                  ? (onboarding.agreementChecked && onboarding.pdnChecked)
                                  : onboarding.canRegister

@@ -13,8 +13,19 @@ NeonFrame {
     property var bonus: "0"
     property int minutes: -1
     property string clubName: ""
+    property bool clickable: false
+    property bool hovered: false
+
+    signal clicked()
 
     implicitHeight: 88
+
+    border.width: 1
+    border.color: clickable && hovered ? Theme.accent : Theme.line
+
+    Behavior on border.color {
+        ColorAnimation { duration: 180; easing.type: Easing.OutCubic }
+    }
 
     RowLayout {
         anchors.fill: parent
@@ -23,12 +34,13 @@ NeonFrame {
 
         ColumnLayout {
             Layout.fillWidth: true
+            Layout.alignment: Qt.AlignTop
             spacing: 2
 
             Label {
                 text: panel.clubName.length > 0 ? panel.clubName : panel.title
                 color: Theme.textMuted
-                font.pointSize: Theme.fontSmall
+                font.pointSize: Theme.fontBody
                 elide: Text.ElideRight
                 Layout.fillWidth: true
             }
@@ -76,5 +88,15 @@ NeonFrame {
                 font.bold: true
             }
         }
+    }
+
+    MouseArea {
+        anchors.fill: parent
+        enabled: panel.clickable
+        hoverEnabled: panel.clickable
+        cursorShape: panel.clickable ? Qt.PointingHandCursor : Qt.ArrowCursor
+        onEntered: panel.hovered = true
+        onExited: panel.hovered = false
+        onClicked: panel.clicked()
     }
 }

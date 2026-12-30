@@ -2,6 +2,7 @@
     <qresource prefix="/">
         <file>gui/main.qml</file>
         <file>gui/PcView.qml</file>
+        <file>gui/LogoWheel.qml</file>
         <file>gui/AppView.qml</file>
         <file>gui/SettingsView.qml</file>
         <file>gui/StreamSegue.qml</file>
@@ -21,29 +22,51 @@
         <file>gui/CliPair.qml</file>
         <file>gui/legion/Api.js</file>
         <file>gui/legion/Theme.js</file>
+        <file>gui/legion/QueryStore.qml</file>
         <file>gui/legion/LegionView.qml</file>
         <file>gui/legion/NeonFrame.qml</file>
         <file>gui/legion/LegionButton.qml</file>
+        <file>gui/legion/LegionDialogButtonBox.qml</file>
         <file>gui/legion/StatusPill.qml</file>
         <file>gui/legion/ErrorBanner.qml</file>
+        <file>gui/legion/NotificationCenter.qml</file>
+        <file>gui/legion/NoticePopup.qml</file>
+        <file>gui/legion/ModalBackdrop.qml</file>
+        <file>gui/legion/ModalBackdropQt6.qml</file>
+        <file>gui/legion/ModalBackdropQt5.qml</file>
+        <file>gui/legion/NoticeBanner.qml</file>
+        <file>gui/legion/Notice.js</file>
         <file>gui/legion/EmptyState.qml</file>
         <file>gui/legion/PageHeader.qml</file>
+        <file>gui/legion/PageFooter.qml</file>
         <file>gui/legion/BalancePanel.qml</file>
         <file>gui/legion/ClubCard.qml</file>
         <file>gui/legion/LegionNavRail.qml</file>
         <file>gui/legion/LegionShell.qml</file>
         <file>gui/legion/StartupGateView.qml</file>
+        <file>gui/legion/DeletionPendingView.qml</file>
+        <file>gui/legion/DocumentsChangedView.qml</file>
         <file>gui/legion/OnboardingView.qml</file>
         <file>gui/legion/RecoveryWordsView.qml</file>
         <file>gui/legion/RecoveryView.qml</file>
         <file>gui/legion/HomeView.qml</file>
+        <file>gui/legion/SessionsView.qml</file>
         <file>gui/legion/ClubsView.qml</file>
         <file>gui/legion/ClubDetailView.qml</file>
+        <file>gui/legion/ComputersView.qml</file>
+        <file>gui/legion/ComputerCard.qml</file>
+        <file>gui/legion/ComputerAppsView.qml</file>
+        <file>gui/legion/ComputerAppCard.qml</file>
+        <file>gui/legion/PairPcDialog.qml</file>
         <file>gui/legion/SessionView.qml</file>
         <file>gui/legion/QueueView.qml</file>
         <file>gui/legion/WalletView.qml</file>
         <file>gui/legion/PaymentView.qml</file>
         <file>gui/legion/AccountView.qml</file>
         <file>gui/legion/LegionSettingsView.qml</file>
+        <file>gui/legion/LegionScrollBar.qml</file>
+        <file>gui/legion/LegionScrollView.qml</file>
+        <file>gui/legion/SelectableText.qml</file>
+        <file>gui/legion/StreamSettingsView.qml</file>
     </qresource>
 </RCC>

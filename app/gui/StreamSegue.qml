@@ -6,6 +6,7 @@ import SdlGamepadKeyNavigation 1.0
 import Session 1.0
 import SystemProperties 1.0
 import StreamingPreferences 1.0
+import ComputerManager 1.0
 
 Item {
     property Session session
@@ -15,20 +16,11 @@ Item {
     property bool isResume : false
     property bool quitAfter : false
 
-    // Stream-active state gates update installs even for a stream without a
-    // paid lease. It is independent from the lease health reporter.
-    function reportStreamActive(active)
-    {
-        try {
-            if (typeof legionApi !== "undefined" && legionApi &&
-                    typeof legionApi.reportStreamActive === "function") {
-                legionApi.reportStreamActive(active === true)
-            }
-        }
-        catch (error) {
-            console.warn("Cannot report stream state:", error)
-        }
-    }
+    // Paid club lease this stream belongs to. Empty for a CLI launch or a
+    // legacy direct stream, which must not touch billing.
+    property string leaseId : ""
+    property bool streamDetached : false
+    property bool endedReported : false
 
     function stageStarting(stage)
     {
@@ -56,6 +48,47 @@ Item {
 
         // Hide the window now that streaming has begun
         window.visible = false
+
+        reportHealthEvent("reportStreamStarted")
+    }
+
+    // Forwards stream lifecycle events to the lease health agent. The agent
+    // only updates its state and wakes its own worker; no network I/O runs on
+    // the SDL/QML thread.
+    function reportHealthEvent(method)
+    {
+        if (leaseId.length === 0) {
+            return
+        }
+        try {
+            if (typeof legionApi !== "undefined" && legionApi &&
+                    typeof legionApi[method] === "function") {
+                legionApi[method]()
+            }
+        }
+        catch (error) {
+            console.warn("Cannot report " + method + ":", error)
+        }
+    }
+
+    // Stream-active state gates update installs even for a stream without a
+    // paid lease. It is independent from the lease health reporter above.
+    function reportStreamActive(active)
+    {
+        try {
+            if (typeof legionApi !== "undefined" && legionApi &&
+                    typeof legionApi.reportStreamActive === "function") {
+                legionApi.reportStreamActive(active === true)
+            }
+        }
+        catch (error) {
+            console.warn("Cannot report stream state:", error)
+        }
+    }
+
+    function reportFirstFrame()
+    {
+        reportHealthEvent("reportFirstFrame")
     }
 
     function displayLaunchError(text)
@@ -65,9 +98,47 @@ Item {
         console.error(text)
     }
 
-    function quitStarting()
+    function detachStream()
     {
         reportStreamActive(false)
+
+        // The stream is over, but the paid lease is not. Keep the session
+        // NetBird profile alive so "Играть" can relaunch the desktop stream
+        // without a second /connect, and let the user stop the session from
+        // the active-session page with an explicit button.
+        if (streamDetached || leaseId.length === 0) {
+            return
+        }
+        streamDetached = true
+
+        // The health agent reports an active lease with a detached stream.
+        // It must not switch to the terminal "stopping" phase here.
+        reportHealthEvent("reportStreamEnded")
+    }
+
+    function reportStreamEnded()
+    {
+        if (endedReported || leaseId.length === 0) {
+            return
+        }
+        endedReported = true
+        try {
+            if (typeof streamLauncher !== "undefined" && streamLauncher &&
+                    typeof streamLauncher.notifyStreamEnded === "function") {
+                streamLauncher.notifyStreamEnded(leaseId)
+            }
+        }
+        catch (error) {
+            console.warn("Cannot report the stream end:", error)
+        }
+    }
+
+    function quitStarting()
+    {
+        // Host/gamepad quit destroys this page via stackView.replace(), so the
+        // stream must be detached here; sessionFinished() may never run.
+        detachStream()
+        reportStreamEnded()
 
         // Avoid the push transition animation
         var component = Qt.createComponent("QuitSegue.qml")
@@ -79,7 +150,7 @@ Item {
 
     function sessionFinished(portTestResult)
     {
-        reportStreamActive(false)
+        detachStream()
 
         if (portTestResult !== 0 && portTestResult !== -1 && streamSegueErrorDialog.text) {
             streamSegueErrorDialog.text += "\n\n" + qsTr("This PC's Internet connection is blocking Moonlight. Streaming over the Internet may not work while connected to this network.")
@@ -92,6 +163,7 @@ Item {
         if (!quitAfter) {
             stackView.pop()
         }
+        reportStreamEnded()
 
         if (quitAfter && !streamSegueErrorDialog.text) {
             // If this was a CLI launch without errors, exit now
@@ -149,6 +221,7 @@ Item {
         session.quitStarting.connect(quitStarting)
         session.sessionFinished.connect(sessionFinished)
         session.readyForDeletion.connect(sessionReadyForDeletion)
+        session.firstFrameRendered.connect(reportFirstFrame)
 
         // Ensure the SystemProperties async thread is finished,
         // since it may currently be using the SDL video subsystem

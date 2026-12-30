@@ -1,19 +1,29 @@
 #include "legionapi.h"
 
 #include "accountclient.h"
+#include "queueeventstream.h"
 #include "cryptoutil.h"
+#include "deletionstate.h"
 #include "devicekey.h"
 #include "path.h"
 #include "recoverykit.h"
+#include "sessionhealthagent.h"
 #include "vault.h"
 
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDesktopServices>
 #include <QDir>
+#include <QEventLoop>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QJsonParseError>
 #include <QJsonValue>
+#include <QProcess>
+#include <QPointer>
+#include <QRegularExpression>
+#include <QStandardPaths>
 #include <QSysInfo>
 #include <QTimer>
 #include <QUrl>
@@ -24,7 +34,45 @@ namespace {
 const char kAccountVaultKey[] = "account";
 const char kWordsVaultKey[] = "recovery.words";
 const char kConsentVaultKey[] = "consent";
+// Per-install last-seen legal document versions. Not a consent record and not
+// a deletion state: it only prevents the informational page from repeating.
+const char kLegalSeenVaultKey[] = "legal.seen";
 const char kPendingIntentVaultKey[] = "payment.pending";
+// Encrypted one-shot /sessions/{id}/connect payload. The setup key and lease
+// token are secrets, so they never go to QSettings or a plain file.
+const char kConnectVaultKey[] = "session.connect";
+// The lease PIN token lives for 10 minutes server-side. Persisting the material
+// beyond that cannot succeed and must not keep a stale secret around.
+const int kConnectMaterialMaxAgeSeconds = 600;
+
+QString findNetbirdExecutable()
+{
+    QString exe = QStandardPaths::findExecutable(QStringLiteral("netbird"));
+    if (!exe.isEmpty()) {
+        return exe;
+    }
+#ifdef Q_OS_WIN32
+    const QString candidate =
+        qEnvironmentVariable("ProgramFiles") + QStringLiteral("/NetBird/netbird.exe");
+    if (QFileInfo::exists(candidate)) {
+        return candidate;
+    }
+#elif defined(Q_OS_MACOS)
+    const QString candidate =
+        QStringLiteral("/Applications/NetBird.app/Contents/MacOS/netbird");
+    if (QFileInfo::exists(candidate)) {
+        return candidate;
+    }
+#else
+    for (const QString &candidate : {QStringLiteral("/usr/bin/netbird"),
+                                     QStringLiteral("/usr/local/bin/netbird")}) {
+        if (QFileInfo::exists(candidate)) {
+            return candidate;
+        }
+    }
+#endif
+    return QString();
+}
 
 const int kMaxIntentPolls = 80;
 
@@ -68,6 +116,26 @@ QJsonArray toJsonArray(const QStringList &values)
     return array;
 }
 
+QString normalizeReferralCode(const QString &value)
+{
+    const QString trimmed = value.trimmed().toUpper();
+    QString normalized;
+    normalized.reserve(trimmed.size());
+    for (const QChar character : trimmed) {
+        const ushort code = character.unicode();
+        const bool latinUpper = code >= 'A' && code <= 'Z';
+        const bool digit = code >= '0' && code <= '9';
+        if (latinUpper || digit ||
+                character == QLatin1Char('-') || character == QLatin1Char('_')) {
+            normalized.append(character);
+        }
+        if (normalized.size() >= 32) {
+            break;
+        }
+    }
+    return normalized.size() >= 3 ? normalized : QString();
+}
+
 } // namespace
 
 LegionApi::LegionApi(QObject *parent) :
@@ -77,6 +145,15 @@ LegionApi::LegionApi(QObject *parent) :
 
 LegionApi::~LegionApi()
 {
+    stopQueueEvents();
+    if (m_healthAgent != nullptr) {
+        // The health worker owns a network manager and an event loop in its
+        // own thread; it must be joined before QObject teardown.
+        m_healthAgent->stop();
+        m_healthAgent->disconnect(this);
+        delete m_healthAgent;
+        m_healthAgent = nullptr;
+    }
     if (m_client != nullptr) {
         m_client->setDeviceKey(nullptr);
         delete m_client;
@@ -97,19 +174,112 @@ void LegionApi::initialize()
 
     m_vault = new Vault();
     m_client = new AccountClient(m_vault, this);
+    m_queueEvents = new QueueEventStream(this);
+    m_healthAgent = new SessionHealthAgent(this);
+    connect(m_healthAgent, &SessionHealthAgent::noticeAvailable, this,
+            [this](const QVariantMap &notice) {
+                emit sessionHealthNotice(
+                    notice.value(QStringLiteral("code")).toString(), notice);
+            });
+    connect(m_healthAgent, &SessionHealthAgent::healthAction, this,
+            [this](const QString &action, const QVariantMap &health) {
+                if (!action.isEmpty()) {
+                    emit sessionHealthAction(action, health);
+                }
+            });
+    connect(m_healthAgent, &SessionHealthAgent::reportFailed, this,
+            [](const QString &code, int httpStatus) {
+                // Never log the health token or the report body.
+                qWarning() << "Session health: reporter stopped:"
+                           << code << httpStatus;
+            });
+    connect(m_queueEvents, &QueueEventStream::event, this,
+            [this](const QString &name, const QJsonObject &data) {
+                emit queueEvent(name, data.toVariantMap());
+            });
+    connect(m_queueEvents, &QueueEventStream::failed, this,
+            [](const QString &code, const QString &message) {
+                qWarning() << "Queue SSE:" << code << message;
+            });
+    connect(m_client, &AccountClient::tokensChanged, this, [this]() {
+        if (m_state == QLatin1String("signed_in")) {
+            startQueueEvents();
+        }
+    });
+    qInfo() << "Account: vault backend" << m_vault->backendName();
 
     connect(m_client, &AccountClient::authenticationLost, this, [this](const QString &code) {
-        if (code == QLatin1String("device_revoked") ||
-            code == QLatin1String("device_stale")) {
-            setState(QStringLiteral("revoked"));
+        if (m_logoutInProgress) {
+            // finishLogout() owns the terminal state during sign-out; a late
+            // auth failure from the revocation request must not re-open the
+            // account gate.
+            return;
+        }
+        if (code == QLatin1String("account_deletion_pending")) {
+            // The token family hit the deletion gate. Login/complete is the
+            // only proof-protected call that returns the grace window, so use
+            // the stored device key to re-run it when possible.
+            if (m_deviceKey != nullptr) {
+                m_deletionDiscovery = true;
+                performLogin(true);
+            }
+            else {
+                enterDeletionPending();
+            }
+        }
+        else if (code == QLatin1String("device_revoked") ||
+                 code == QLatin1String("device_stale")) {
+            // A revoked device can no longer own a lease or hold material.
+            setLeaseId(QString());
+            clearStoredConnectMaterial();
+            if (!m_deletionRequestedAt.isEmpty()) {
+                // The revocation is the deletion grace period, not a lost
+                // device: keep the dedicated restore gate.
+                setState(QStringLiteral("deletion_pending"));
+            }
+            else {
+                setState(QStringLiteral("revoked"));
+            }
         }
         else if (code == QLatin1String("unknown_device")) {
             if (m_vault != nullptr) {
                 m_vault->remove(QString::fromLatin1(kAccountVaultKey));
             }
+            setLeaseId(QString());
+            clearStoredConnectMaterial();
             setHandle(QString());
             setOnboardingStep(QString());
             setState(QStringLiteral("no_account"));
+        }
+        else if (AccountClient::isTerminalAuthError(code)) {
+            // Terminal authentication loss (expired/revoked session, missing
+            // authentication). The tokens are already gone; the device key is
+            // kept so the user can log in again or recover. Never stay in
+            // signed_in without tokens. Without a known account (a late reply
+            // after sign-out) this is simply "no account".
+            setLeaseId(QString());
+            clearStoredConnectMaterial();
+            setBusy(false);
+            setState(m_handle.isEmpty() ? QStringLiteral("no_account")
+                                        : QStringLiteral("session_expired"));
+        }
+        else {
+            // Any other refresh failure also left the client without tokens.
+            // A transport failure is shown as offline; everything else is a
+            // dead session and must not keep the app in signed_in.
+            setLeaseId(QString());
+            clearStoredConnectMaterial();
+            setBusy(false);
+            if (m_handle.isEmpty()) {
+                setState(QStringLiteral("no_account"));
+            }
+            else if (code == QLatin1String("network_error") ||
+                     code == QLatin1String("timeout")) {
+                setState(QStringLiteral("offline"));
+            }
+            else {
+                setState(QStringLiteral("session_expired"));
+            }
         }
     });
 
@@ -127,15 +297,30 @@ void LegionApi::initialize()
 
     loadAccountRecord();
     m_pendingPaymentId = loadStoredPendingIntent();
+    // Recover the one-shot connect material from a previous run, if it is
+    // still inside the lease token TTL. loadConnectMaterial() clears expired or
+    // malformed records and updates connectPending.
+    loadConnectMaterial();
 
     QString errorCode;
     m_deviceKey = DeviceKey::load(m_vault, &errorCode);
     if (m_deviceKey != nullptr) {
         m_client->setDeviceKey(m_deviceKey);
+        qInfo() << "Account: device key loaded";
+    }
+    else if (!errorCode.isEmpty()) {
+        qWarning() << "Account: device key unavailable on startup:" << errorCode;
+        m_lastErrorCode = errorCode;
+        m_lastError = QStringLiteral("Ключ устройства не загрузился (%1).").arg(errorCode);
+        emit lastErrorChanged();
     }
 
     const bool haveRefresh = m_client->restoreRefreshToken();
+    qInfo() << "Account: refresh token restored:" << haveRefresh;
     if (haveRefresh || m_deviceKey != nullptr) {
+        // Keep the onboarding screen hidden while the stored key/token are
+        // validated. A brief no_account state would look like a lost account.
+        setState(QStringLiteral("checking"));
         signInAfterAuth();
     }
     else {
@@ -185,8 +370,13 @@ bool LegionApi::ensureDeviceKey(const QString &op, bool create)
     QString errorCode;
     if (create) {
         bool created = false;
+        // A corrupt key may be replaced when there is no local account, or when
+        // the app is already on the no-account screen: otherwise the user is
+        // trapped between "create account" and the unreadable blob.
+        const bool allowReplaceCorrupt =
+            m_handle.isEmpty() || m_state == QLatin1String("no_account");
         m_deviceKey = DeviceKey::loadOrCreate(m_vault, &created, &errorCode,
-                                               m_handle.isEmpty());
+                                               allowReplaceCorrupt);
         if (created) {
             qInfo() << "Account: generated a new P-256 device key";
         }
@@ -225,10 +415,15 @@ void LegionApi::replaceDeviceKey(DeviceKey *newKey)
     delete m_deviceKey;
     m_deviceKey = newKey;
 
-    if (m_vault != nullptr && m_vault->isAvailable() &&
-        !m_vault->save(DeviceKey::vaultKey(), m_deviceKey->toPkcs8())) {
-        qWarning() << "Account: cannot persist the recovered device key"
-                   << m_vault->lastErrorCode();
+    if (m_vault != nullptr && m_vault->isAvailable()) {
+        const QByteArray der = m_deviceKey->toPkcs8();
+        if (der.isEmpty()) {
+            qWarning() << "Account: recovered device key cannot be encoded";
+        }
+        else if (!m_vault->save(DeviceKey::vaultKey(), der)) {
+            qWarning() << "Account: cannot persist the recovered device key"
+                       << m_vault->lastErrorCode();
+        }
     }
 
     if (m_client != nullptr) {
@@ -242,6 +437,12 @@ void LegionApi::setState(const QString &state)
         return;
     }
     m_state = state;
+    if (state == QLatin1String("signed_in")) {
+        startQueueEvents();
+    }
+    else {
+        stopQueueEvents();
+    }
     emit stateChanged();
 }
 
@@ -254,25 +455,107 @@ void LegionApi::setBusy(bool busy)
     emit busyChanged();
 }
 
-void LegionApi::clearError()
+void LegionApi::startQueueEvents()
 {
-    if (m_lastError.isEmpty() && m_lastErrorCode.isEmpty()) {
+    if (m_queueEvents == nullptr || m_client == nullptr) {
         return;
     }
-    m_lastError.clear();
-    m_lastErrorCode.clear();
-    emit lastErrorChanged();
+    if (!m_client->hasAccessToken()) {
+        return;
+    }
+    m_queueEvents->start(m_client->accessToken());
 }
 
-void LegionApi::fail(const QString &op, const QString &code, const QString &message,
-                     std::function<void()> retry)
+void LegionApi::stopQueueEvents()
 {
-    setBusy(false);
-    m_lastErrorCode = code;
-    m_lastError = message;
-    m_retry = std::move(retry);
-    emit lastErrorChanged();
-    emit failed(op, code, message);
+    if (m_queueEvents != nullptr) {
+        m_queueEvents->stop();
+    }
+}
+
+void LegionApi::setLeaseId(const QString &leaseId)
+{
+    const QString normalized = leaseId.trimmed();
+    if (m_leaseId == normalized) {
+        return;
+    }
+    m_leaseId = normalized;
+    if (normalized.isEmpty()) {
+        setStreamActiveInternal(false);
+    }
+    // A different/empty lease invalidates the previous health token. The new
+    // lease is started explicitly after /connect or /sessions/current.
+    stopHealthAgent();
+    emit leaseIdChanged();
+}
+
+void LegionApi::startHealthAgent(const QJsonObject &payload, const QString &leaseId)
+{
+    if (m_healthAgent == nullptr) {
+        return;
+    }
+
+    const QString lease = leaseId.trimmed();
+    if (lease.isEmpty()) {
+        stopHealthAgent();
+        return;
+    }
+
+    const QString token = healthTokenFromJson(payload);
+    if (token.isEmpty()) {
+        // Old /connect payloads do not carry a health token. Keep the agent
+        // idle; the next GET /sessions/current reissue starts it.
+        if (m_healthAgent->isActive() && m_healthAgent->leaseId() != lease) {
+            stopHealthAgent();
+        }
+        return;
+    }
+
+    const bool alreadyReporting =
+        m_healthAgent->isActive() && m_healthAgent->leaseId() == lease;
+    const bool sameLease = m_healthAgent->leaseId() == lease;
+    if (!alreadyReporting && m_healthAgent->isActive()) {
+        stopHealthAgent();
+    }
+
+    m_healthAgent->configure(QUrl(AccountClient::apiBaseUrl()), lease,
+                             token.toUtf8(), AccountClient::clientVersion(),
+                             platformOs());
+    if (alreadyReporting) {
+        // Same lease: only refresh the token. Turning every /sessions/current
+        // poll into an extra report would defeat the server cadence and hit
+        // the per-lease rate limit.
+        return;
+    }
+    if (!sameLease) {
+        // A new lease starts from a clean stream projection: no ended/stalled
+        // state or frame age from the previous lease may leak into the first
+        // sample. Restarting the same lease after a transport failure keeps
+        // the live stream state and frame clock.
+        SessionHealthAgent::resetFrameClock();
+        SessionHealthAgent::clearSdlNotices();
+        m_healthAgent->setStreamState(QStringLiteral("idle"), false, 0, 0,
+                                      false, false, QString(), QString());
+    }
+    const int nextMs = healthNextReportMs(payload);
+    if (nextMs > 0) {
+        m_healthAgent->setInitialReportDelayMs(nextMs);
+    }
+    m_healthAgent->start();
+}
+
+void LegionApi::stopHealthAgent()
+{
+    if (m_healthAgent != nullptr) {
+        m_healthAgent->stop();
+    }
+}
+
+void LegionApi::setHealthPhase(const QString &phase)
+{
+    if (m_healthAgent != nullptr) {
+        m_healthAgent->setPhase(phase);
+    }
 }
 
 void LegionApi::setStreamActiveInternal(bool active)
@@ -287,6 +570,48 @@ void LegionApi::setStreamActiveInternal(bool active)
 void LegionApi::reportStreamActive(bool active)
 {
     setStreamActiveInternal(active);
+}
+
+void LegionApi::reportStreamStarted()
+{
+    setStreamActiveInternal(true);
+    if (m_healthAgent == nullptr) {
+        return;
+    }
+    // A new stream must not inherit the previous stream's frame clock.
+    SessionHealthAgent::resetFrameClock();
+    m_healthAgent->setPhaseStream(QStringLiteral("streaming"),
+                                  QStringLiteral("streaming"), false);
+    m_healthAgent->submitReport();
+}
+
+void LegionApi::reportFirstFrame()
+{
+    setStreamActiveInternal(true);
+    if (m_healthAgent == nullptr) {
+        return;
+    }
+    SessionHealthAgent::noteFrameProduced();
+    m_healthAgent->setPhaseStream(QStringLiteral("streaming"),
+                                  QStringLiteral("streaming"), true);
+    m_healthAgent->submitReport();
+}
+
+void LegionApi::reportStreamEnded()
+{
+    setStreamActiveInternal(false);
+    if (m_healthAgent == nullptr) {
+        return;
+    }
+    // The stream is gone, but the lease is still active. Clear the frame
+    // clock first so the detached report cannot be classified as a stalled
+    // stream, then report an attached app with a detached stream. Only
+    // stopSession() may switch the health phase to the terminal "stopping"
+    // state.
+    SessionHealthAgent::resetFrameClock();
+    m_healthAgent->setPhaseStream(QStringLiteral("active"),
+                                  QStringLiteral("detached"), false);
+    m_healthAgent->submitReport();
 }
 
 void LegionApi::applyServerUpdateRequirement(const ApiResult &result)
@@ -343,21 +668,248 @@ void LegionApi::clearServerUpdateRequirement(const QString &component)
     emit serverUpdateChanged();
 }
 
+QString LegionApi::healthTokenFromJson(const QJsonObject &json)
+{
+    QString token = json.value(QStringLiteral("health_token")).toString().trimmed();
+    if (!token.isEmpty()) {
+        return token;
+    }
+
+    // Accept the token one level down so /connect and /sessions/current
+    // can evolve their envelope without breaking the app.
+    const QJsonObject health = json.value(QStringLiteral("health")).toObject();
+    token = health.value(QStringLiteral("health_token")).toString().trimmed();
+    if (!token.isEmpty()) {
+        return token;
+    }
+    const QJsonObject material =
+        json.value(QStringLiteral("connect_material")).toObject();
+    token = material.value(QStringLiteral("health_token")).toString().trimmed();
+    if (!token.isEmpty()) {
+        return token;
+    }
+    const QJsonObject session = json.value(QStringLiteral("session")).toObject();
+    return session.value(QStringLiteral("health_token")).toString().trimmed();
+}
+
+int LegionApi::healthNextReportMs(const QJsonObject &json)
+{
+    int nextMs = json.value(QStringLiteral("next_report_in_ms")).toInt(0);
+    if (nextMs > 0) {
+        return nextMs;
+    }
+    const QJsonObject health = json.value(QStringLiteral("health")).toObject();
+    nextMs = health.value(QStringLiteral("next_report_in_ms")).toInt(0);
+    if (nextMs > 0) {
+        return nextMs;
+    }
+    const QJsonObject session = json.value(QStringLiteral("session")).toObject();
+    return session.value(QStringLiteral("next_report_in_ms")).toInt(0);
+}
+
+QVariantMap LegionApi::takeSessionNotice()
+{
+    // The agent emits sessionHealthNotice asynchronously; the SDL loop uses the
+    // separate static slot in SessionHealthAgent. This pull path stays for QML.
+    return m_healthAgent != nullptr ? m_healthAgent->takeNotice()
+                                    : QVariantMap();
+}
+
+void LegionApi::setConnectPending(bool pending)
+{
+    if (m_connectPending == pending) {
+        return;
+    }
+    m_connectPending = pending;
+    emit connectPendingChanged();
+}
+
+void LegionApi::persistConnectMaterial(const QString &sessionId, const QJsonObject &payload)
+{
+    if (sessionId.isEmpty() || payload.isEmpty() ||
+            m_vault == nullptr || !m_vault->isAvailable()) {
+        setConnectPending(false);
+        return;
+    }
+
+    QJsonObject record;
+    record.insert(QStringLiteral("v"), 1);
+    record.insert(QStringLiteral("session_id"), sessionId);
+    record.insert(QStringLiteral("issued_at"),
+                  QDateTime::currentDateTimeUtc().toString(Qt::ISODate));
+    record.insert(QStringLiteral("payload"), payload);
+
+    if (!m_vault->save(QString::fromLatin1(kConnectVaultKey),
+                       QJsonDocument(record).toJson(QJsonDocument::Compact))) {
+        // Without a vault the in-flight connect still works, but a page change
+        // or restart loses the one-shot material. Surface it instead of
+        // pretending it is durable.
+        qWarning() << "Account: cannot persist connect material"
+                   << m_vault->lastErrorCode();
+        setConnectPending(false);
+        return;
+    }
+    setConnectPending(true);
+}
+
+QJsonObject LegionApi::loadConnectMaterial()
+{
+    if (m_vault == nullptr || !m_vault->isAvailable()) {
+        setConnectPending(false);
+        return QJsonObject();
+    }
+
+    bool ok = false;
+    const QByteArray blob = m_vault->load(QString::fromLatin1(kConnectVaultKey), &ok);
+    if (!ok || blob.isEmpty()) {
+        setConnectPending(false);
+        return QJsonObject();
+    }
+
+    const QJsonObject record = QJsonDocument::fromJson(blob).object();
+    const QJsonObject payload = record.value(QStringLiteral("payload")).toObject();
+    const QString sessionId =
+        record.value(QStringLiteral("session_id")).toString().trimmed();
+    const QDateTime issuedAt = QDateTime::fromString(
+        record.value(QStringLiteral("issued_at")).toString(), Qt::ISODate);
+
+    const bool fresh = issuedAt.isValid() &&
+        issuedAt.secsTo(QDateTime::currentDateTimeUtc()) <= kConnectMaterialMaxAgeSeconds;
+
+    if (sessionId.isEmpty() || payload.isEmpty() || !fresh) {
+        // Expired, malformed or written by another schema version: drop it so
+        // a stale setup key/token never lingers in the vault.
+        clearStoredConnectMaterial();
+        return QJsonObject();
+    }
+
+    setConnectPending(true);
+    return record;
+}
+
+void LegionApi::clearStoredConnectMaterial()
+{
+    if (m_vault != nullptr && m_vault->isAvailable()) {
+        m_vault->remove(QString::fromLatin1(kConnectVaultKey));
+    }
+    setConnectPending(false);
+}
+
+bool LegionApi::resumeConnectMaterial(const QString &expectedSessionId)
+{
+    if (m_logoutInProgress || m_state != QLatin1String("signed_in")) {
+        // Never hand one-shot material to the network layer outside an active
+        // account session.
+        return false;
+    }
+
+    const QJsonObject record = loadConnectMaterial();
+    const QString sessionId = record.value(QStringLiteral("session_id")).toString().trimmed();
+    const QJsonObject payload = record.value(QStringLiteral("payload")).toObject();
+    if (sessionId.isEmpty() || payload.isEmpty()) {
+        return false;
+    }
+
+    const QString expected = expectedSessionId.trimmed();
+    if (!expected.isEmpty() && expected != sessionId) {
+        // The material belongs to another lease (or a session that already
+        // ended). Never apply it to the current one.
+        clearStoredConnectMaterial();
+        return false;
+    }
+
+    setLeaseId(sessionId);
+    setHealthPhase(QStringLiteral("connecting"));
+    startHealthAgent(payload, sessionId);
+    emit connectMaterialReady(sessionId, payload.toVariantMap());
+    return true;
+}
+
+void LegionApi::clearConnectMaterial()
+{
+    clearStoredConnectMaterial();
+}
+
+void LegionApi::clearError()
+{
+    if (m_lastError.isEmpty() && m_lastErrorCode.isEmpty()) {
+        return;
+    }
+    m_lastError.clear();
+    m_lastErrorCode.clear();
+    emit lastErrorChanged();
+}
+
+void LegionApi::fail(const QString &op, const QString &code, const QString &message,
+                     std::function<void()> retry)
+{
+    setBusy(false);
+    m_lastErrorCode = code;
+    m_lastError = message;
+    m_retry = std::move(retry);
+    emit lastErrorChanged();
+    emit failed(op, code, message);
+}
+
 void LegionApi::failFromResult(const QString &op, const ApiResult &result,
                                std::function<void()> retry)
 {
     applyServerUpdateRequirement(result);
-    if (result.errorCode == QLatin1String("device_revoked") ||
+    if (m_logoutInProgress) {
+        // A sign-out is in progress; the resulting state is no_account, not a
+        // terminal-auth or offline gate. Still report the failed operation.
+        fail(op,
+             result.errorCode.isEmpty() ? QStringLiteral("server_error") : result.errorCode,
+             result.message.isEmpty() ? QStringLiteral("Ошибка запроса. Попробуйте ещё раз.")
+                                      : result.message,
+             std::move(retry));
+        return;
+    }
+
+    if (AccountClient::isTerminalAuthError(result.errorCode)) {
+        // One reducer for terminal auth: no tokens, no lease, no material, and
+        // a dedicated state that the shell turns into a re-login/recovery gate.
+        if (m_client != nullptr) {
+            m_client->clearTokens();
+        }
+        setLeaseId(QString());
+        clearStoredConnectMaterial();
+        setState(m_handle.isEmpty() ? QStringLiteral("no_account")
+                                    : QStringLiteral("session_expired"));
+    }
+    else if (result.errorCode == QLatin1String("device_revoked") ||
         result.errorCode == QLatin1String("device_stale")) {
         if (m_client != nullptr) {
             m_client->clearTokens();
         }
-        setState(QStringLiteral("revoked"));
+        setLeaseId(QString());
+        clearStoredConnectMaterial();
+        setState(!m_deletionRequestedAt.isEmpty() ? QStringLiteral("deletion_pending")
+                                                  : QStringLiteral("revoked"));
+    }
+    else if (result.errorCode == QLatin1String("account_deletion_pending")) {
+        // Carry the server grace window into memory and use the dedicated
+        // restore gate; never let this fall through to `revoked`. If this
+        // response did not include details, login/complete is the documented
+        // source of the timestamps.
+        applyDeletionState(result);
+        if (m_deletionRequestedAt.isEmpty() && m_deviceKey != nullptr) {
+            m_deletionDiscovery = true;
+            performLogin(true);
+            return;
+        }
+        enterDeletionPending();
     }
     else if (result.errorCode == QLatin1String("consent_version_mismatch") ||
              result.errorCode == QLatin1String("consent_required")) {
-        setState(QStringLiteral("consent"));
-        emit consentRequired();
+        if (m_state == QLatin1String("legal_update")) {
+            // The full-screen documents page stays open and shows the error;
+            // its retry re-fetches the current versions before signing.
+        }
+        else {
+            setState(QStringLiteral("consent"));
+            emit consentRequired();
+        }
     }
     else if (result.networkError) {
         setState(QStringLiteral("offline"));
@@ -377,21 +929,61 @@ void LegionApi::silentFailure(const QString &code, const QString &message)
     emit lastErrorChanged();
 }
 
-void LegionApi::loadAccountRecord()
+QJsonObject LegionApi::loadVaultObject(const QString &key, bool *ok) const
 {
+    if (ok) {
+        *ok = false;
+    }
     if (m_vault == nullptr || !m_vault->isAvailable()) {
-        return;
+        return QJsonObject();
     }
 
+    auto parse = [](const QByteArray &bytes, QJsonObject *object) {
+        QJsonParseError error;
+        const QJsonDocument document = QJsonDocument::fromJson(bytes, &error);
+        if (error.error != QJsonParseError::NoError || !document.isObject() ||
+            document.object().isEmpty()) {
+            return false;
+        }
+        *object = document.object();
+        return true;
+    };
+
+    bool loaded = false;
+    QJsonObject object;
+    const QByteArray primary = m_vault->load(key, &loaded);
+    if (loaded && parse(primary, &object)) {
+        if (ok) {
+            *ok = true;
+        }
+        return object;
+    }
+
+    bool backupLoaded = false;
+    const QByteArray backup = m_vault->load(key + QStringLiteral(".bak"), &backupLoaded);
+    if (backupLoaded && parse(backup, &object)) {
+        qWarning() << "Account: recovered JSON vault record" << key;
+        if (ok) {
+            *ok = true;
+        }
+        return object;
+    }
+
+    return QJsonObject();
+}
+
+void LegionApi::loadAccountRecord()
+{
     bool ok = false;
-    const QByteArray blob = m_vault->load(QString::fromLatin1(kAccountVaultKey), &ok);
+    const QJsonObject record = loadVaultObject(QString::fromLatin1(kAccountVaultKey), &ok);
     if (!ok) {
         return;
     }
-
-    const QJsonObject record = QJsonDocument::fromJson(blob).object();
     setHandle(record.value(QStringLiteral("handle")).toString());
     setOnboardingStep(record.value(QStringLiteral("onboarding_step")).toString());
+    // Deletion timestamps are intentionally not restored here. A cold start
+    // re-reads them from the server so a stale/forged vault record cannot hide
+    // or invent the deletion gate.
 }
 
 void LegionApi::persistAccount()
@@ -418,6 +1010,17 @@ QString LegionApi::installPath() const
     return QDir::toNativeSeparators(QCoreApplication::applicationDirPath());
 }
 
+QString LegionApi::recoveryKitPath() const
+{
+    if (!m_recoveryKitPath.isEmpty()) {
+        return m_recoveryKitPath;
+    }
+    if (!m_handle.isEmpty()) {
+        return QDir::toNativeSeparators(RecoveryKit::suggestedPath(m_handle));
+    }
+    return QString();
+}
+
 void LegionApi::setHandle(const QString &handle)
 {
     if (m_handle == handle) {
@@ -434,6 +1037,46 @@ void LegionApi::setOnboardingStep(const QString &step)
     }
     m_onboardingStep = step;
     emit onboardingStepChanged();
+}
+
+void LegionApi::setDeletionState(const QString &requestedAt, const QString &purgeAfter)
+{
+    const QString normalizedPurge =
+        DeletionState::normalizedPurgeAfter(requestedAt, purgeAfter);
+    if (m_deletionRequestedAt == requestedAt && m_purgeAfter == normalizedPurge) {
+        return;
+    }
+    m_deletionRequestedAt = requestedAt;
+    m_purgeAfter = normalizedPurge;
+    emit deletionStateChanged();
+}
+
+void LegionApi::applyDeletionState(const QJsonObject &source)
+{
+    const DeletionWindow window = DeletionState::fromJson(source);
+    if (!window.isEmpty()) {
+        setDeletionState(window.requestedAt, window.purgeAfter);
+    }
+}
+
+void LegionApi::applyDeletionState(const ApiResult &result)
+{
+    applyDeletionState(result.errorDetails);
+    applyDeletionState(result.json);
+}
+
+void LegionApi::enterDeletionPending()
+{
+    // The pending account cannot use its tokens, own a lease or hold connect
+    // material. Restore is an unauthenticated signed ceremony and issues fresh
+    // tokens on success.
+    if (m_client != nullptr) {
+        m_client->clearTokens();
+    }
+    setLeaseId(QString());
+    clearStoredConnectMaterial();
+    setBusy(false);
+    setState(QStringLiteral("deletion_pending"));
 }
 
 void LegionApi::applyDevice(const QJsonObject &device)
@@ -468,21 +1111,91 @@ void LegionApi::emitLegalDocuments()
         QVariantMap entry;
         entry.insert(QStringLiteral("document_id"), document.documentId);
         entry.insert(QStringLiteral("version"), document.version);
+        entry.insert(QStringLiteral("previous_version"), document.previousVersion);
         entry.insert(QStringLiteral("sha256"), document.sha256);
         entry.insert(QStringLiteral("url"), document.url);
         entry.insert(QStringLiteral("locale"), document.locale);
+        entry.insert(QStringLiteral("title"), document.title);
+        entry.insert(QStringLiteral("effective_at"), document.effectiveAt);
+
+        QVariantMap changes;
+        changes.insert(QStringLiteral("changed"),
+                       QVariant::fromValue(document.changes.changed));
+        changes.insert(QStringLiteral("added"),
+                       QVariant::fromValue(document.changes.added));
+        changes.insert(QStringLiteral("removed"),
+                       QVariant::fromValue(document.changes.removed));
+        entry.insert(QStringLiteral("changes"), changes);
+        entry.insert(QStringLiteral("has_changes"), !document.changes.isEmpty());
         list.append(entry);
     }
 
-    if (list != m_legalDocuments) {
-        m_legalDocuments = list;
+    QVariantList revisions;
+    for (const LegalRevisionInfo &revision : m_revisionInfos) {
+        QVariantMap entry;
+        entry.insert(QStringLiteral("document_id"), revision.documentId);
+        entry.insert(QStringLiteral("version"), revision.version);
+        entry.insert(QStringLiteral("previous_version"), revision.previousVersion);
+        entry.insert(QStringLiteral("url"), revision.url);
+        entry.insert(QStringLiteral("locale"), revision.locale);
+        entry.insert(QStringLiteral("effective_at"), revision.effectiveAt);
+
+        QVariantMap changes;
+        changes.insert(QStringLiteral("changed"),
+                       QVariant::fromValue(revision.changes.changed));
+        changes.insert(QStringLiteral("added"),
+                       QVariant::fromValue(revision.changes.added));
+        changes.insert(QStringLiteral("removed"),
+                       QVariant::fromValue(revision.changes.removed));
+        entry.insert(QStringLiteral("changes"), changes);
+        revisions.append(entry);
     }
+    m_legalRevisions = revisions;
+
+    m_legalDocuments = list;
+    // Always notify: age_notice and revision history share the same property
+    // group and may change without a current-document list change.
     emit legalDocumentsChanged();
 
     QVariantMap data;
     data.insert(QStringLiteral("documents"), m_legalDocuments);
+    data.insert(QStringLiteral("revisions"), m_legalRevisions);
     data.insert(QStringLiteral("age_notice"), m_ageNotice);
     emit response(QStringLiteral("legal_documents"), data);
+}
+
+void LegionApi::storeLegalVersionsSeen()
+{
+    if (m_vault == nullptr || !m_vault->isAvailable()) {
+        return;
+    }
+
+    const QJsonObject versions = Consent::versionMap(m_documents);
+    if (versions.isEmpty()) {
+        return;
+    }
+
+    QJsonObject record;
+    record.insert(QStringLiteral("v"), 1);
+    record.insert(QStringLiteral("documents"), versions);
+    record.insert(QStringLiteral("saved_at"),
+                  QDateTime::currentDateTimeUtc().toString(Qt::ISODate));
+    if (!m_vault->save(QString::fromLatin1(kLegalSeenVaultKey),
+                       QJsonDocument(record).toJson(QJsonDocument::Compact))) {
+        qWarning() << "Account: cannot persist the known legal versions"
+                   << m_vault->lastErrorCode();
+    }
+}
+
+QJsonObject LegionApi::knownLegalVersions() const
+{
+    bool ok = false;
+    const QJsonObject record =
+        loadVaultObject(QString::fromLatin1(kLegalSeenVaultKey), &ok);
+    if (!ok) {
+        return QJsonObject();
+    }
+    return record.value(QStringLiteral("documents")).toObject();
 }
 
 void LegionApi::storePendingIntent(const QString &publicId)
@@ -513,12 +1226,12 @@ QString LegionApi::loadStoredPendingIntent() const
     }
 
     bool ok = false;
-    const QByteArray blob = m_vault->load(QString::fromLatin1(kPendingIntentVaultKey), &ok);
+    const QJsonObject record =
+        loadVaultObject(QString::fromLatin1(kPendingIntentVaultKey), &ok);
     if (!ok) {
         return QString();
     }
 
-    const QJsonObject record = QJsonDocument::fromJson(blob).object();
     const QString publicId = record.value(QStringLiteral("public_id")).toString();
     if (publicId.isEmpty()) {
         return QString();
@@ -597,12 +1310,11 @@ QStringList LegionApi::storedWords() const
     }
 
     bool ok = false;
-    const QByteArray blob = m_vault->load(QString::fromLatin1(kWordsVaultKey), &ok);
+    const QJsonObject record = loadVaultObject(QString::fromLatin1(kWordsVaultKey), &ok);
     if (!ok) {
         return QStringList();
     }
 
-    const QJsonObject record = QJsonDocument::fromJson(blob).object();
     QStringList words;
     for (const QJsonValue &value : record.value(QStringLiteral("words")).toArray()) {
         words.append(value.toString());
@@ -627,11 +1339,14 @@ void LegionApi::writeRecoveryKit(const QStringList &words)
         return;
     }
 
+    m_recoveryKitPath = QDir::toNativeSeparators(kit.path);
+    emit recoveryKitPathChanged();
     emit recoveryKitWritten(kit.path, kit.syncedFolder);
 }
 
 void LegionApi::applyMe(const QJsonObject &json)
 {
+    clearError();
     const QJsonObject account = json.value(QStringLiteral("account")).toObject();
     if (!account.isEmpty()) {
         const QString handle = account.value(QStringLiteral("handle")).toString();
@@ -644,46 +1359,68 @@ void LegionApi::applyMe(const QJsonObject &json)
     if (!step.isEmpty()) {
         setOnboardingStep(step);
     }
-    persistAccount();
     applyDevice(json.value(QStringLiteral("device")).toObject());
+
+    // /me and the shared error envelope both carry the same names. A successful
+    // /me is authoritative: an empty value clears a stale in-memory window.
+    const QJsonObject accountDeletion = account;
+    const QString deletion = json.value(QStringLiteral("deletion_requested_at"))
+                                 .toString(accountDeletion.value(
+                                     QStringLiteral("deletion_requested_at")).toString());
+    if (deletion.isEmpty()) {
+        setDeletionState(QString(), QString());
+    }
+    else {
+        applyDeletionState(json);
+    }
+    persistAccount();
     emit response(QStringLiteral("me"), json.toVariantMap());
 
-    const QString deletion = json.value(QStringLiteral("deletion_requested_at")).toString();
-    if (!deletion.isEmpty()) {
-        setState(QStringLiteral("deletion_pending"));
+    if (!m_deletionRequestedAt.isEmpty()) {
+        enterDeletionPending();
         return;
     }
 
     const bool consentCurrent = json.value(QStringLiteral("consent_current")).toBool(true);
-    if (!consentCurrent) {
-        setState(QStringLiteral("consent"));
-        emit consentRequired();
-        return;
-    }
 
-    if (m_onboardingStep == QLatin1String("words")) {
-        const QStringList words = storedWords();
-        if (!words.isEmpty()) {
-            storeWords(words);
-            emit wordsReady(m_handle, words);
+    // Fetch the public documents with the known-version map first. It decides
+    // between the full-screen update page and the normal app, including the
+    // Policy-only case that `consent_current` cannot see.
+    checkLegalVersionGate(consentCurrent, [this]() {
+        if (m_onboardingStep == QLatin1String("words")) {
+            const QStringList words = storedWords();
+            if (!words.isEmpty()) {
+                storeWords(words);
+                emit wordsReady(m_handle, words);
+            }
+            setState(QStringLiteral("onboarding"));
+            return;
         }
-        setState(QStringLiteral("onboarding"));
-        return;
-    }
 
-    setState(QStringLiteral("signed_in"));
+        setState(QStringLiteral("signed_in"));
 
-    if (!m_pendingPaymentId.isEmpty() && m_client != nullptr) {
-        const QString pending = m_pendingPaymentId;
-        m_pendingPaymentId.clear();
-        notifyPaymentReturn(pending);
-    }
+        if (!m_pendingPaymentId.isEmpty() && m_client != nullptr) {
+            const QString pending = m_pendingPaymentId;
+            m_pendingPaymentId.clear();
+            notifyPaymentReturn(pending);
+        }
+    });
 }
 
 void LegionApi::applyAuthResponse(const QString &op, const ApiResult &result,
                                   DeviceKey *adoptedKey)
 {
+    clearError();
+    m_deletionDiscovery = false;
     const QJsonObject json = result.json;
+
+    // A successful register/login consumes any onboarding referral code. It is
+    // never attached to a later re-consent or recovery ceremony.
+    Consent::setPendingReferralCode(QString());
+    if (!m_referralCode.isEmpty()) {
+        m_referralCode.clear();
+        emit referralCodeChanged();
+    }
 
     if (adoptedKey != nullptr) {
         replaceDeviceKey(adoptedKey);
@@ -723,6 +1460,13 @@ void LegionApi::applyAuthResponse(const QString &op, const ApiResult &result,
     persistAccount();
     applyDevice(json.value(QStringLiteral("device")).toObject());
 
+    if (op == QLatin1String("register") || op == QLatin1String("recover")) {
+        // Registration and recovery submit the current consent pair, so this
+        // install has seen these versions. A later Policy revision still
+        // compares against this baseline.
+        storeLegalVersionsSeen();
+    }
+
     QVariantMap opData;
     opData.insert(QStringLiteral("handle"), m_handle);
     opData.insert(QStringLiteral("onboarding_step"), m_onboardingStep);
@@ -760,8 +1504,17 @@ void LegionApi::applyAuthResponse(const QString &op, const ApiResult &result,
 
 void LegionApi::handleAuthFailure(const QString &op, const ApiResult &result, bool silent)
 {
+    const bool deletionDiscovery = m_deletionDiscovery;
+    m_deletionDiscovery = false;
     applyServerUpdateRequirement(result);
+
     if (result.networkError) {
+        if (deletionDiscovery) {
+            // We still know the account is pending from the previous call;
+            // the countdown may be absent until the server is reachable.
+            enterDeletionPending();
+            return;
+        }
         setState(QStringLiteral("offline"));
         if (silent) {
             silentFailure(result.errorCode, result.message);
@@ -772,12 +1525,38 @@ void LegionApi::handleAuthFailure(const QString &op, const ApiResult &result, bo
         return;
     }
 
+    if (result.errorCode == QLatin1String("account_deletion_pending")) {
+        // Cold start / login: login/complete is the first proof-protected call
+        // that can discover a server-side pending deletion. Take the grace
+        // window from the error details, enter the dedicated gate and do not
+        // report this as a generic revoked/terminal failure.
+        clearError();
+        applyDeletionState(result);
+        enterDeletionPending();
+        return;
+    }
+
     if (result.errorCode == QLatin1String("device_revoked") ||
         result.errorCode == QLatin1String("device_stale")) {
+        applyDeletionState(result);
+        if (deletionDiscovery) {
+            // The pending account's devices are revoked, so login/begin may
+            // reject with device_revoked before login/complete can return the
+            // grace window. Keep the deletion gate instead of `revoked`.
+            enterDeletionPending();
+            return;
+        }
         if (m_client != nullptr) {
             m_client->clearTokens();
         }
-        setState(QStringLiteral("revoked"));
+        setLeaseId(QString());
+        clearStoredConnectMaterial();
+        if (!m_deletionRequestedAt.isEmpty()) {
+            setState(QStringLiteral("deletion_pending"));
+        }
+        else {
+            setState(QStringLiteral("revoked"));
+        }
         if (!silent) {
             fail(op, result.errorCode, result.message);
         }
@@ -788,6 +1567,8 @@ void LegionApi::handleAuthFailure(const QString &op, const ApiResult &result, bo
         if (m_vault != nullptr) {
             m_vault->remove(QString::fromLatin1(kAccountVaultKey));
         }
+        setLeaseId(QString());
+        clearStoredConnectMaterial();
         setHandle(QString());
         setOnboardingStep(QString());
         setState(QStringLiteral("no_account"));
@@ -797,10 +1578,45 @@ void LegionApi::handleAuthFailure(const QString &op, const ApiResult &result, bo
         return;
     }
 
+    if (deletionDiscovery) {
+        // The previous call already told us the account is deletion-pending.
+        // A failed metadata fetch must not downgrade that to a revoked or
+        // expired gate.
+        enterDeletionPending();
+        return;
+    }
+
+    if (AccountClient::isTerminalAuthError(result.errorCode)) {
+        if (m_client != nullptr) {
+            m_client->clearTokens();
+        }
+        setLeaseId(QString());
+        clearStoredConnectMaterial();
+        if (m_handle.isEmpty()) {
+            setState(QStringLiteral("no_account"));
+        }
+        else {
+            setState(QStringLiteral("session_expired"));
+        }
+        if (!silent) {
+            fail(op, result.errorCode, result.message);
+        }
+        else {
+            silentFailure(result.errorCode, result.message);
+        }
+        return;
+    }
+
     if (silent) {
         silentFailure(result.errorCode, result.message);
-        if (result.errorCode == QLatin1String("not_authenticated")) {
-            setState(QStringLiteral("no_account"));
+        if (result.errorCode == QLatin1String("invalid_signature") ||
+            result.errorCode == QLatin1String("key_revoked") ||
+            result.errorCode == QLatin1String("invalid_or_expired_challenge")) {
+            // The stored device key can no longer sign a ceremony. The account
+            // may still exist, so offer login/recovery instead of pretending
+            // there is no account.
+            setState(m_handle.isEmpty() ? QStringLiteral("no_account")
+                                        : QStringLiteral("session_expired"));
         }
         return;
     }
@@ -834,6 +1650,27 @@ void LegionApi::signInAfterAuth()
                           return;
                       }
 
+                      if (result.errorCode == QLatin1String("account_deletion_pending")) {
+                          setBusy(false);
+                          applyDeletionState(result);
+                          if (m_deletionRequestedAt.isEmpty() && m_deviceKey != nullptr) {
+                              // The documented deletion details come from
+                              // login/complete after signature proof.
+                              m_deletionDiscovery = true;
+                              performLogin(true);
+                              return;
+                          }
+                          enterDeletionPending();
+                          return;
+                      }
+                      if ((result.errorCode == QLatin1String("device_revoked") ||
+                           result.errorCode == QLatin1String("device_stale")) &&
+                              !m_deletionRequestedAt.isEmpty()) {
+                          setBusy(false);
+                          setState(QStringLiteral("deletion_pending"));
+                          return;
+                      }
+
                       // Access/refresh rejected: fall back to the silent login
                       // ceremony with the stored key.
                       performLogin(true);
@@ -863,6 +1700,12 @@ void LegionApi::performLogin(bool silent)
                            begin.json.value(QStringLiteral("ceremony_id")).toString();
                        const QString challenge =
                            begin.json.value(QStringLiteral("challenge")).toString();
+                       if (ceremonyId.isEmpty() || challenge.isEmpty()) {
+                           setBusy(false);
+                           fail(QStringLiteral("login"), QStringLiteral("invalid_response"),
+                                QStringLiteral("Сервер вернул неверный ответ. Повторите попытку."));
+                           return;
+                       }
                        const QByteArray signature =
                            signCeremony(ceremonyId, challenge, QStringLiteral("login"));
                        if (signature.size() != 64) {
@@ -912,7 +1755,9 @@ void LegionApi::setConsent(bool agreement, bool pdnConsent)
 
     // Re-consent for an existing account whose documents changed. During
     // registration there is no token yet, so this does not fire.
-    if (m_client != nullptr && m_client->hasAccessToken() && !m_handle.isEmpty()) {
+    if (m_client != nullptr &&
+            (m_client->hasAccessToken() || m_client->hasRefreshToken()) &&
+            !m_handle.isEmpty()) {
         submitConsent();
     }
 }
@@ -922,6 +1767,8 @@ void LegionApi::submitConsent()
     if (!ensureAccount(QStringLiteral("consent"))) {
         return;
     }
+    // Re-consent is never a referral attribution surface.
+    Consent::setPendingReferralCode(QString());
     if (!m_agreement || !m_pdnConsent) {
         setState(QStringLiteral("consent"));
         emit consentRequired();
@@ -981,6 +1828,7 @@ void LegionApi::submitConsent()
                                return;
                            }
                            storeConsentRecord(payload);
+                           storeLegalVersionsSeen();
                            setBusy(false);
                            refreshMe();
                        });
@@ -1041,6 +1889,12 @@ void LegionApi::registerAccount(const QString &label)
                                begin.json.value(QStringLiteral("ceremony_id")).toString();
                            const QString challenge =
                                begin.json.value(QStringLiteral("challenge")).toString();
+                           if (ceremonyId.isEmpty() || challenge.isEmpty()) {
+                               fail(QStringLiteral("register"),
+                                    QStringLiteral("invalid_response"),
+                                    QStringLiteral("Сервер вернул неверный ответ. Повторите попытку."));
+                               return;
+                           }
 
                            QString errorCode;
                            const QJsonObject payload = Consent::buildPayload(
@@ -1081,6 +1935,10 @@ void LegionApi::registerAccount(const QString &label)
                                                CryptoUtil::base64UrlEncode(ceremonySignature)));
                            complete.insert(QStringLiteral("label"), deviceLabel(QString()));
                            complete.insert(QStringLiteral("consent"), consent);
+                            if (!m_referralCode.isEmpty()) {
+                                complete.insert(QStringLiteral("referral_code"),
+                                                m_referralCode);
+                            }
 
                            m_client->post(
                                QStringLiteral("/auth/register/complete"), complete, false,
@@ -1121,32 +1979,145 @@ void LegionApi::logout()
         return;
     }
 
-    if (m_client->hasAccessToken()) {
+    if (m_logoutInProgress) {
+        return;
+    }
+    stopHealthAgent();
+    m_logoutInProgress = true;
+    const int generation = ++m_logoutGeneration;
+
+    // F5: the session/NetBird teardown starts before any account state is
+    // cleared. The signal is synchronous; QML stops the NetBird session
+    // profile here while credentials are still valid.
+    emit signOutStarted();
+
+    const QString lease = m_leaseId.trimmed();
+    if (!lease.isEmpty() &&
+            (m_client->hasAccessToken() || m_client->hasRefreshToken())) {
+        // Bounded: logout must not hang on a dead network. The server stop
+        // endpoint is idempotent, so a timeout followed by the server watchdog
+        // is safe.
+        m_client->post(QStringLiteral("/sessions/") + lease + QStringLiteral("/stop"),
+                       QJsonObject(), true, CryptoUtil::randomUuid(),
+                       [this, generation](const ApiResult &) { finishLogout(generation); });
+        QTimer::singleShot(3000, this, [this, generation]() { finishLogout(generation); });
+        return;
+    }
+
+    finishLogout(generation);
+}
+
+void LegionApi::finishLogout(int generation)
+{
+    if (generation != m_logoutGeneration ||
+            !m_logoutInProgress || m_logoutFinalizing) {
+        return;
+    }
+    m_logoutFinalizing = true;
+
+    if (m_client == nullptr) {
+        m_logoutInProgress = false;
+        m_logoutFinalizing = false;
+        setState(QStringLiteral("no_account"));
+        return;
+    }
+
+    // Clearing the local account is the goal; server-side token revocation is
+    // best effort and must finish before the tokens are dropped (a refresh in
+    // flight would otherwise restore them after the UI signed out).
+    auto complete = [this, generation]() {
+        if (generation != m_logoutGeneration || !m_logoutFinalizing) {
+            return;
+        }
+        m_logoutFinalizing = false;
+        m_logoutInProgress = false;
+
+        m_client->clearTokens();
+
+        if (m_pollTimer != nullptr) {
+            m_pollTimer->stop();
+        }
+        m_pollPublicId.clear();
+        clearPendingIntent();
+        clearStoredConnectMaterial();
+        setLeaseId(QString());
+
+        if (m_vault != nullptr && m_vault->isAvailable()) {
+            m_vault->remove(QString::fromLatin1(kAccountVaultKey));
+            m_vault->remove(QString::fromLatin1(kWordsVaultKey));
+        }
+
+        // The device key stays: the same PC logs back in with a ceremony.
+        // Logging out is not a device revocation.
+        setHandle(QString());
+        setOnboardingStep(QString());
+        m_words.clear();
+        emit wordsChanged();
+        m_recoveryKitPath.clear();
+        emit recoveryKitPathChanged();
+        setReferralCode(QString());
+        setDeletionState(QString(), QString());
+        if (!m_gamification.isEmpty()) {
+            m_gamification.clear();
+            emit gamificationChanged();
+        }
+        if (!m_accountSummary.isEmpty()) {
+            m_accountSummary.clear();
+            emit accountSummaryChanged();
+        }
+        setBusy(false);
+        setState(QStringLiteral("no_account"));
+    };
+
+    if (m_client->hasAccessToken() || m_client->hasRefreshToken()) {
+        // The epoch guard in AccountClient makes this safe even when the
+        // request has to refresh first: a late refresh reply cannot restore
+        // the tokens cleared below.
         m_client->post(QStringLiteral("/auth/logout"), QJsonObject(), true,
-                       CryptoUtil::randomUuid(), [](const ApiResult &) {});
+                       CryptoUtil::randomUuid(),
+                       [complete](const ApiResult &) { complete(); });
+        QTimer::singleShot(1500, this, [complete]() { complete(); });
+        return;
     }
 
-    m_client->clearTokens();
+    complete();
+}
 
-    if (m_pollTimer != nullptr) {
-        m_pollTimer->stop();
-    }
-    m_pollPublicId.clear();
-    clearPendingIntent();
-
-    if (m_vault != nullptr && m_vault->isAvailable()) {
-        m_vault->remove(QString::fromLatin1(kAccountVaultKey));
-        m_vault->remove(QString::fromLatin1(kWordsVaultKey));
+void LegionApi::shutdownForQuit()
+{
+    if (m_client == nullptr) {
+        return;
     }
 
-    // The device key stays: the same PC logs back in with a ceremony. Logging
-    // out is not a device revocation.
-    setHandle(QString());
-    setOnboardingStep(QString());
-    m_words.clear();
-    emit wordsChanged();
-    setBusy(false);
-    setState(QStringLiteral("no_account"));
+    stopHealthAgent();
+    // Let QML stop the NetBird session profile while the app is still alive.
+    emit signOutStarted();
+    stopQueueEvents();
+
+    if (m_leaseId.isEmpty() ||
+            (!m_client->hasAccessToken() && !m_client->hasRefreshToken())) {
+        return;
+    }
+
+    // aboutToQuit has no usable event loop for asynchronous work. Flush the
+    // stop with a short local loop; the server watchdog remains the backstop.
+    QEventLoop loop;
+    QPointer<QEventLoop> loopGuard(&loop);
+    QTimer timer;
+    timer.setSingleShot(true);
+    timer.setInterval(2500);
+    QObject::connect(&timer, &QTimer::timeout, &loop, &QEventLoop::quit);
+    m_client->post(QStringLiteral("/sessions/") + m_leaseId + QStringLiteral("/stop"),
+                   QJsonObject(), true, CryptoUtil::randomUuid(),
+                   [loopGuard](const ApiResult &) {
+                       // The reply may arrive after the timeout destroyed the
+                       // local loop; never touch a dangling object.
+                       if (loopGuard) {
+                           loopGuard->quit();
+                       }
+                   });
+    timer.start();
+    loop.exec();
 }
 
 void LegionApi::confirmWordsSaved()
@@ -1158,7 +2129,9 @@ void LegionApi::confirmWordsSaved()
     setBusy(true);
     clearError();
 
-    m_client->post(QStringLiteral("/auth/recovery/confirm"), QJsonObject(), true,
+    QJsonObject confirmBody;
+    confirmBody.insert(QStringLiteral("saved"), true);
+    m_client->post(QStringLiteral("/auth/recovery/confirm"), confirmBody, true,
                    CryptoUtil::randomUuid(), [this](const ApiResult &result) {
                        if (!result.ok) {
                            failFromResult(QStringLiteral("confirm_words"), result,
@@ -1321,6 +2294,9 @@ void LegionApi::recoverComplete(const QString &handle, const QStringList &words,
         return;
     }
 
+    // Recovery is never a referral attribution surface.
+    Consent::setPendingReferralCode(QString());
+
     if (!m_agreement || !m_pdnConsent) {
         setState(QStringLiteral("consent"));
         emit consentRequired();
@@ -1371,6 +2347,11 @@ void LegionApi::recoverComplete(const QString &handle, const QStringList &words,
                     begin.json.value(QStringLiteral("ceremony_id")).toString();
                 const QString challenge =
                     begin.json.value(QStringLiteral("challenge")).toString();
+                if (ceremonyId.isEmpty() || challenge.isEmpty()) {
+                    fail(QStringLiteral("recover"), QStringLiteral("invalid_response"),
+                         QStringLiteral("Сервер вернул неверный ответ. Повторите попытку."));
+                    return;
+                }
 
                 DeviceKey *newKey = DeviceKey::generate();
                 if (newKey == nullptr) {
@@ -1449,6 +2430,124 @@ void LegionApi::reprintRecoveryKit()
     writeRecoveryKit(words);
 }
 
+void LegionApi::checkNetbirdStatus()
+{
+    if (m_netbirdProcess != nullptr) {
+        return;
+    }
+
+    const QString exe = findNetbirdExecutable();
+    if (exe.isEmpty()) {
+        if (m_netbirdStatus != QLatin1String("missing")) {
+            m_netbirdStatus = QStringLiteral("missing");
+            emit netbirdStatusChanged();
+        }
+        return;
+    }
+
+    QProcess *process = new QProcess(this);
+    m_netbirdProcess = process;
+
+    connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+            [this, process](int exitCode, QProcess::ExitStatus status) {
+                if (m_netbirdProcess != process) {
+                    return;
+                }
+                QString text = QString::fromUtf8(process->readAllStandardOutput() +
+                                                 process->readAllStandardError());
+                QString compact = text;
+                compact.remove(QRegularExpression(QStringLiteral("\\s+")));
+                const bool online =
+                    status == QProcess::NormalExit && exitCode == 0 &&
+                    (compact.contains(QStringLiteral("\"connected\":true")) ||
+                     compact.contains(QStringLiteral("Management:Connected")));
+                const QString next = online ? QStringLiteral("online")
+                                            : QStringLiteral("offline");
+                if (m_netbirdStatus != next) {
+                    m_netbirdStatus = next;
+                    emit netbirdStatusChanged();
+                }
+                m_netbirdProcess = nullptr;
+                process->deleteLater();
+            });
+
+    connect(process, &QProcess::errorOccurred, this,
+            [this, process](QProcess::ProcessError) {
+                if (m_netbirdProcess != process) {
+                    return;
+                }
+                if (m_netbirdStatus != QLatin1String("offline")) {
+                    m_netbirdStatus = QStringLiteral("offline");
+                    emit netbirdStatusChanged();
+                }
+                m_netbirdProcess = nullptr;
+                process->deleteLater();
+            });
+
+    QStringList arguments;
+    arguments << QStringLiteral("status") << QStringLiteral("--json");
+    process->start(exe, arguments);
+}
+
+void LegionApi::resetLocalAccount()
+{
+    // A local reset drops the device key and tokens without the logout
+    // ceremony. Stop the session network first; the shell may still stop the
+    // lease while the access token is usable.
+    setLeaseId(QString());
+    emit signOutStarted();
+    clearStoredConnectMaterial();
+
+    if (m_client != nullptr) {
+        m_client->clearTokens();
+        m_client->setDeviceKey(nullptr);
+    }
+
+    delete m_deviceKey;
+    m_deviceKey = nullptr;
+
+    if (m_vault != nullptr && m_vault->isAvailable()) {
+        m_vault->remove(DeviceKey::vaultKey());
+        m_vault->remove(QString::fromLatin1(kAccountVaultKey));
+        m_vault->remove(QString::fromLatin1(kWordsVaultKey));
+        m_vault->remove(QString::fromLatin1(kConsentVaultKey));
+        m_vault->remove(QString::fromLatin1(kPendingIntentVaultKey));
+        m_vault->remove(QString::fromLatin1(kConnectVaultKey));
+    }
+
+    if (m_pollTimer != nullptr) {
+        m_pollTimer->stop();
+    }
+    m_pollPublicId.clear();
+    m_pollRequestInFlight = false;
+    m_pendingPaymentId.clear();
+    m_pendingRecoveryTicket.clear();
+    m_pendingRecoveryHandle.clear();
+    m_pendingRecoveryWords.clear();
+
+    m_words.clear();
+    emit wordsChanged();
+    m_recoveryKitPath.clear();
+    emit recoveryKitPathChanged();
+
+    setHandle(QString());
+    setOnboardingStep(QString());
+    setReferralCode(QString());
+    setDeletionState(QString(), QString());
+    if (!m_gamification.isEmpty()) {
+        m_gamification.clear();
+        emit gamificationChanged();
+    }
+    if (!m_accountSummary.isEmpty()) {
+        m_accountSummary.clear();
+        emit accountSummaryChanged();
+    }
+    clearError();
+    setBusy(false);
+    setState(QStringLiteral("no_account"));
+    emit response(QStringLiteral("local_reset"), QVariantMap());
+}
+
 void LegionApi::deleteAccount(const QString &handle, const QStringList &words)
 {
     if (!ensureAccount(QStringLiteral("account_delete"))) {
@@ -1512,15 +2611,162 @@ void LegionApi::deleteAccount(const QString &handle, const QStringList &words)
                     emit wordsChanged();
 
                     setBusy(false);
+                    setDeletionState(
+                        result.json.value(QStringLiteral("deletion_requested_at")).toString(),
+                        result.json.value(QStringLiteral("purge_after")).toString());
+                    persistAccount();
                     setState(QStringLiteral("deletion_pending"));
 
                     QVariantMap data;
                     data.insert(QStringLiteral("deletion_requested_at"),
                                 result.json.value(QStringLiteral("deletion_requested_at"))
                                     .toVariant());
+                    data.insert(QStringLiteral("purge_after"),
+                                result.json.value(QStringLiteral("purge_after")).toVariant());
                     emit response(QStringLiteral("account_delete"), data);
                 });
         });
+}
+
+void LegionApi::restoreAccount(const QString &handle, const QStringList &words)
+{
+    if (!ensureClient(QStringLiteral("account_restore")) ||
+            !ensureVault(QStringLiteral("account_restore"))) {
+        return;
+    }
+
+    const QString normalizedHandle = handle.trimmed().toLower();
+    const QStringList normalizedWords = normalizeWords(words);
+    if (normalizedHandle.isEmpty() || normalizedWords.size() != 8) {
+        fail(QStringLiteral("account_restore"), QStringLiteral("deletion_invalid"),
+             QStringLiteral("Введите имя аккаунта и все 8 слов."));
+        return;
+    }
+    if (!ensureDeviceKey(QStringLiteral("account_restore"), false)) {
+        return;
+    }
+
+    setBusy(true);
+    clearError();
+
+    QJsonObject beginBody;
+    beginBody.insert(QStringLiteral("handle"), normalizedHandle);
+    beginBody.insert(QStringLiteral("words"), toJsonArray(normalizedWords));
+    beginBody.insert(QStringLiteral("recovery_code"),
+                     normalizedWords.join(QLatin1Char(' ')));
+
+    m_client->post(
+        QStringLiteral("/account/restore/begin"), beginBody, false,
+        CryptoUtil::randomUuid(),
+        [this, normalizedHandle, normalizedWords](const ApiResult &begin) {
+            if (!begin.ok) {
+                failFromResult(QStringLiteral("account_restore"), begin,
+                               [this, normalizedHandle, normalizedWords]() {
+                                   restoreAccount(normalizedHandle, normalizedWords);
+                               });
+                return;
+            }
+
+            const QString ceremonyId =
+                begin.json.value(QStringLiteral("ceremony_id")).toString();
+            const QString challenge =
+                begin.json.value(QStringLiteral("challenge")).toString();
+            if (ceremonyId.isEmpty() || challenge.isEmpty()) {
+                fail(QStringLiteral("account_restore"),
+                     QStringLiteral("invalid_response"),
+                     QStringLiteral("Сервер вернул неверный ответ. Повторите попытку."));
+                return;
+            }
+
+            // restore/begin is allowed for the pending account and returns the
+            // same grace window. Refresh the countdown from it.
+            applyDeletionState(begin.json);
+
+            const QByteArray signature =
+                signCeremony(ceremonyId, challenge, QStringLiteral("restore"));
+            if (signature.size() != 64) {
+                fail(QStringLiteral("account_restore"),
+                     QStringLiteral("proof_sign_failed"),
+                     QStringLiteral("Не удалось подтвердить устройство."));
+                return;
+            }
+
+            QJsonObject completeBody;
+            completeBody.insert(QStringLiteral("ceremony_id"), ceremonyId);
+            completeBody.insert(QStringLiteral("signature"),
+                                QString::fromLatin1(CryptoUtil::base64UrlEncode(signature)));
+            completeBody.insert(QStringLiteral("handle"), normalizedHandle);
+
+            m_client->post(
+                QStringLiteral("/account/restore/complete"), completeBody, false,
+                CryptoUtil::randomUuid(),
+                [this](const ApiResult &result) {
+                    if (!result.ok) {
+                        failFromResult(QStringLiteral("account_restore"), result);
+                        return;
+                    }
+
+                    setDeletionState(QString(), QString());
+                    applyAuthResponse(QStringLiteral("account_restore"), result);
+                });
+        });
+}
+
+void LegionApi::setReferralCode(const QString &code)
+{
+    const QString normalized = normalizeReferralCode(code);
+    if (m_referralCode == normalized) {
+        Consent::setPendingReferralCode(normalized);
+        return;
+    }
+    m_referralCode = normalized;
+    Consent::setPendingReferralCode(normalized);
+    emit referralCodeChanged();
+}
+
+void LegionApi::notifyReferralCode(const QString &code)
+{
+    // A deep link only pre-fills the onboarding field. It never creates an
+    // account or bypasses the signed consent request.
+    setReferralCode(code);
+}
+
+void LegionApi::getGamification()
+{
+    if (!ensureAccount(QStringLiteral("gamification"))) {
+        return;
+    }
+
+    m_client->get(QStringLiteral("/gamification"), true, CryptoUtil::randomUuid(),
+                  [this](const ApiResult &result) {
+                      if (!result.ok) {
+                          failFromResult(QStringLiteral("gamification"), result,
+                                         [this]() { getGamification(); });
+                          return;
+                      }
+                      m_gamification = result.json.toVariantMap();
+                      emit gamificationChanged();
+                      emit response(QStringLiteral("gamification"), m_gamification);
+                  });
+}
+
+void LegionApi::getAccountSummary()
+{
+    if (!ensureAccount(QStringLiteral("account_summary"))) {
+        return;
+    }
+
+    m_client->get(QStringLiteral("/account/summary"), true, CryptoUtil::randomUuid(),
+                  [this](const ApiResult &result) {
+                      if (!result.ok) {
+                          failFromResult(QStringLiteral("account_summary"), result,
+                                         [this]() { getAccountSummary(); });
+                          return;
+                      }
+                      m_accountSummary = result.json.toVariantMap();
+                      emit accountSummaryChanged();
+                      emit response(QStringLiteral("account_summary"), m_accountSummary);
+                  });
 }
 
 void LegionApi::getLegalDocuments()
@@ -1587,11 +2833,29 @@ void LegionApi::refreshMe()
     m_client->get(QStringLiteral("/me"), true, CryptoUtil::randomUuid(),
                   [this](const ApiResult &result) {
                       if (!result.ok) {
+                          if (result.errorCode == QLatin1String("account_deletion_pending")) {
+                              setBusy(false);
+                              applyDeletionState(result);
+                              if (m_deletionRequestedAt.isEmpty() &&
+                                      m_deviceKey != nullptr) {
+                                  m_deletionDiscovery = true;
+                                  performLogin(true);
+                                  return;
+                              }
+                              enterDeletionPending();
+                              return;
+                          }
                           if (result.errorCode == QLatin1String("device_revoked") ||
                               result.errorCode == QLatin1String("device_stale")) {
-                              m_client->clearTokens();
-                              setBusy(false);
-                              setState(QStringLiteral("revoked"));
+                              applyDeletionState(result);
+                              if (!m_deletionRequestedAt.isEmpty()) {
+                                  enterDeletionPending();
+                              }
+                              else {
+                                  m_client->clearTokens();
+                                  setBusy(false);
+                                  setState(QStringLiteral("revoked"));
+                              }
                               return;
                           }
                           failFromResult(QStringLiteral("refresh_me"), result,
@@ -1606,13 +2870,127 @@ void LegionApi::refreshMe()
 
 void LegionApi::fetchLegalDocuments(std::function<void(bool)> done)
 {
-    // The app links to the documents on the website and does not download
-    // them. The consent payload carries the document IDs and production URLs;
-    // the server records the current version/hash when it accepts the consent.
-    m_documents = Consent::staticDocuments();
-    if (done) {
-        done(true);
+    if (m_client == nullptr) {
+        if (done) {
+            done(false);
+        }
+        return;
     }
+
+    // Public and cacheable. The returned versions/hashes are the only source
+    // for the consent payload and for the informational "what changed" page;
+    // the bundled PDF links are a fallback for an unreachable/legacy server.
+    //
+    // `known_versions` is the per-install last-known map. Django compares it
+    // with its revision history and returns every missed revision. Without a
+    // baseline the parameter is omitted, so a fresh account is never forced
+    // onto the update page by old history.
+    const QJsonObject known = knownLegalVersions();
+    const bool hasKnown = !known.isEmpty();
+    QString path = QStringLiteral("/legal/documents");
+    if (hasKnown) {
+        const QByteArray encoded =
+            QUrl::toPercentEncoding(QJsonDocument(known).toJson(QJsonDocument::Compact));
+        path += QStringLiteral("?known_versions=") + QString::fromLatin1(encoded);
+    }
+
+    m_client->get(path, false, CryptoUtil::randomUuid(),
+                  [this, hasKnown, done](const ApiResult &result) {
+                      if (!result.ok) {
+                          m_documents = Consent::staticDocuments();
+                          m_revisionInfos.clear();
+                          if (done) {
+                              done(false);
+                          }
+                          return;
+                      }
+
+                      QList<LegalDocumentInfo> documents;
+                      QString errorCode;
+                      if (!Consent::documentsFromJson(result.json, &documents, &errorCode)) {
+                          qWarning() << "Account: legal documents rejected:" << errorCode;
+                          m_documents = Consent::staticDocuments();
+                          m_revisionInfos.clear();
+                          if (done) {
+                              done(false);
+                          }
+                          return;
+                      }
+
+                      m_documents = documents;
+                      m_revisionInfos = hasKnown
+                          ? Consent::revisionsFromJson(result.json)
+                          : QList<LegalRevisionInfo>();
+                      m_ageNotice =
+                          result.json.value(QStringLiteral("age_notice")).toString();
+                      if (done) {
+                          done(true);
+                      }
+                  });
+}
+
+void LegionApi::checkLegalVersionGate(bool consentCurrent, std::function<void()> done)
+{
+    if (m_handle.isEmpty() || m_client == nullptr) {
+        if (done) {
+            done();
+        }
+        return;
+    }
+
+    fetchLegalDocuments([this, consentCurrent, done](bool ok) {
+        if (!ok && Consent::versionMap(m_documents).isEmpty()) {
+            if (!consentCurrent) {
+                // Offline/legacy fallback cannot erase the server's stale
+                // consent signal: show the page with the bundled links.
+                emitLegalDocuments();
+                setState(QStringLiteral("legal_update"));
+                return;
+            }
+            // No authoritative documents: never block the app. A server-side
+            // 409 still opens the mid-session overlay.
+            if (done) {
+                done();
+            }
+            return;
+        }
+
+        emitLegalDocuments();
+
+        if (!m_revisionInfos.isEmpty()) {
+            // Server compared the known map with its history and returned the
+            // missed revisions. Show them exactly as sent.
+            setState(QStringLiteral("legal_update"));
+            return;
+        }
+
+        if (!consentCurrent) {
+            // The two required documents are stale. The page uses the current
+            // documents (and their server point changes) as the fallback.
+            setState(QStringLiteral("legal_update"));
+            return;
+        }
+
+        const QJsonObject known = knownLegalVersions();
+        if (!known.isEmpty() && !Consent::versionMapMatches(known, m_documents)) {
+            // Compatibility fallback for a server without revision history:
+            // the known map is behind the current versions, so show the
+            // server-provided current change arrays once.
+            setState(QStringLiteral("legal_update"));
+            return;
+        }
+
+        // Unknown baseline (fresh install/new account) or up to date: enter
+        // the app. `/me consent_current` remains the gate for the two required
+        // documents until a baseline exists. Seed a missing baseline silently
+        // so the next Policy revision can be detected.
+        if (known.isEmpty()) {
+            storeLegalVersionsSeen();
+        }
+        if (done) {
+            done();
+        }
+    });
 }
 
 QByteArray LegionApi::signCeremony(const QString &ceremonyId, const QString &challenge,
@@ -1641,8 +3019,9 @@ QString LegionApi::deviceLabel(const QString &requested) const
 
 QList<LegalDocumentInfo> LegionApi::consentDocuments() const
 {
-    // Static URLs are the source of truth; a failed/old /legal/documents call
-    // must never leave registration without the two gating documents.
+    // Server documents are authoritative. Static production links are only a
+    // fallback when the public call failed; registration must never lose the
+    // two gating documents.
     return m_documents.isEmpty() ? Consent::staticDocuments() : m_documents;
 }
 
@@ -1745,6 +3124,12 @@ void LegionApi::getWalletHistory(const QString &cursor)
 
 void LegionApi::createTopup(int clubId, const QString &amount)
 {
+    createTopupWithPromo(clubId, amount, QString());
+}
+
+void LegionApi::createTopupWithPromo(int clubId, const QString &amount,
+                                     const QString &promoCode)
+{
     if (!ensureAccount(QStringLiteral("topup"))) {
         return;
     }
@@ -1761,6 +3146,7 @@ void LegionApi::createTopup(int clubId, const QString &amount)
         return;
     }
 
+    const QString promo = promoCode.trimmed();
     setBusy(true);
     clearError();
 
@@ -1769,15 +3155,16 @@ void LegionApi::createTopup(int clubId, const QString &amount)
     body.insert(QStringLiteral("club_id"), clubId);
     body.insert(QStringLiteral("amount"), normalizedAmount);
     body.insert(QStringLiteral("purchase_type"), QStringLiteral("topup"));
-    body.insert(QStringLiteral("promo_code"), QJsonValue::Null);
+    body.insert(QStringLiteral("promo_code"),
+                promo.isEmpty() ? QJsonValue(QJsonValue::Null) : QJsonValue(promo));
     body.insert(QStringLiteral("client_request_id"), requestId);
 
     m_client->post(QStringLiteral("/payments/intents"), body, true, requestId,
-                   [this, clubId, normalizedAmount](const ApiResult &intent) {
+                   [this, clubId, normalizedAmount, promo](const ApiResult &intent) {
                        if (!intent.ok) {
                            failFromResult(QStringLiteral("topup"), intent,
-                                          [this, clubId, normalizedAmount]() {
-                                              createTopup(clubId, normalizedAmount);
+                                          [this, clubId, normalizedAmount, promo]() {
+                                              createTopupWithPromo(clubId, normalizedAmount, promo);
                                           });
                            return;
                        }
@@ -1875,21 +3262,30 @@ void LegionApi::startIntentPolling(const QString &publicId)
         connect(m_pollTimer, &QTimer::timeout, this, &LegionApi::pollIntentOnce);
     }
 
+    if (m_pollTimer != nullptr) {
+        m_pollTimer->stop();
+    }
     m_pollPublicId = publicId;
     m_pollCount = 0;
+    m_pollRequestInFlight = false;
     pollIntentOnce();
 }
 
 void LegionApi::pollIntentOnce()
 {
-    if (m_client == nullptr || m_pollPublicId.isEmpty()) {
+    if (m_client == nullptr || m_pollPublicId.isEmpty() || m_pollRequestInFlight) {
         return;
     }
 
     const QString publicId = m_pollPublicId;
+    m_pollRequestInFlight = true;
     m_client->get(QStringLiteral("/payments/intents/") + publicId, true,
                   CryptoUtil::randomUuid(),
                   [this, publicId](const ApiResult &result) {
+                      m_pollRequestInFlight = false;
+                      if (publicId != m_pollPublicId) {
+                          return;
+                      }
                       if (!result.ok) {
                           if (m_pollTimer != nullptr) {
                               m_pollTimer->stop();
@@ -1949,7 +3345,12 @@ void LegionApi::startSession(int clubId)
                            return;
                        }
                        setBusy(false);
+                       ++m_sessionMutationSeq;
                        emit response(QStringLiteral("session_start"), sessionData(result.json));
+                       // Creating the lease is the "preparing" phase: the
+                       // machine is reserved and provisioned, not connected.
+                       setHealthPhase(QStringLiteral("preparing"));
+                       startHealthAgent(result.json, m_leaseId);
                    });
 }
 
@@ -1959,10 +3360,25 @@ void LegionApi::getCurrentSession()
         return;
     }
 
-    m_client->get(QStringLiteral("/sessions/current"), true, CryptoUtil::randomUuid(),
-                  [this](const ApiResult &result) {
+    const int readSeq = m_sessionMutationSeq;
+    QString currentPath = QStringLiteral("/sessions/current");
+    if (m_healthAgent == nullptr || !m_healthAgent->isActive()
+            || !m_healthAgent->hasHealthToken()) {
+        // The agent has no usable token (cold start, vault loss, terminal
+        // 401). Ask the server to reissue one; the normal poll must not
+        // rotate a token the running agent still holds.
+        currentPath += QStringLiteral("?health_token=1");
+    }
+    m_client->get(currentPath, true, CryptoUtil::randomUuid(),
+                  [this, readSeq](const ApiResult &result) {
                       if (!result.ok) {
                           if (result.httpStatus == 404) {
+                              if (readSeq == m_sessionMutationSeq) {
+                                  // This read is newer than every mutation, so
+                                  // the lease really is gone.
+                                  setLeaseId(QString());
+                                  clearStoredConnectMaterial();
+                              }
                               QVariantMap data;
                               data.insert(QStringLiteral("session"), QVariant());
                               emit response(QStringLiteral("session_current"), data);
@@ -1972,7 +3388,58 @@ void LegionApi::getCurrentSession()
                                          [this]() { getCurrentSession(); });
                           return;
                       }
+                      if (readSeq != m_sessionMutationSeq) {
+                          // A start/stop/connect/claim completed after this read
+                          // started. Do not let the older snapshot overwrite
+                          // the lease id; the mutation payload is authoritative.
+                          QVariantMap data;
+                          data.insert(QStringLiteral("session"),
+                                      result.json.value(QStringLiteral("session"))
+                                          .toVariant());
+                          emit response(QStringLiteral("session_current"), data);
+                          return;
+                      }
                       emit response(QStringLiteral("session_current"), sessionData(result.json));
+                      // A current read may reissue the health token for a
+                      // live lease. Starting a stopped agent resets nothing
+                      // (the sequence lives in the agent instance); an already
+                      // active reporter is only re-configured with the new
+                      // token and does not send an extra report.
+                      const bool alreadyReporting = m_healthAgent != nullptr &&
+                          m_healthAgent->isActive() &&
+                          m_healthAgent->leaseId() == m_leaseId;
+                      if (!alreadyReporting && !m_leaseId.isEmpty()) {
+                          QJsonObject session =
+                              result.json.value(QStringLiteral("session")).toObject();
+                          if (session.isEmpty() &&
+                                  result.json.contains(QStringLiteral("id"))) {
+                              session = result.json;
+                          }
+                          const QString status =
+                              session.value(QStringLiteral("status")).toString();
+                          setHealthPhase(status == QLatin1String("pending")
+                                             ? QStringLiteral("preparing")
+                                             : QStringLiteral("connecting"));
+                      }
+                      startHealthAgent(result.json, m_leaseId);
+                  });
+}
+
+void LegionApi::getSessionHistory()
+{
+    if (!ensureAccount(QStringLiteral("session_history"))) {
+        return;
+    }
+
+    m_client->get(QStringLiteral("/sessions/history"), true, CryptoUtil::randomUuid(),
+                  [this](const ApiResult &result) {
+                      if (!result.ok) {
+                          failFromResult(QStringLiteral("session_history"), result,
+                                         [this]() { getSessionHistory(); });
+                          return;
+                      }
+                      emit response(QStringLiteral("session_history"),
+                                    result.json.toVariantMap());
                   });
 }
 
@@ -1987,109 +3454,143 @@ void LegionApi::stopSession(const QString &id)
         return;
     }
 
+    // Announce the explicit stop. The health agent stays alive until the
+    // server confirms, so a failed request leaves the session and its
+    // NetBird profile usable for a retry. A stale page stopping an older
+    // lease must not touch the reporter of the live one.
+    const bool stopCurrentLease = m_healthAgent != nullptr &&
+        (m_leaseId.isEmpty() || id.trimmed() == m_leaseId);
+    if (stopCurrentLease) {
+        m_healthAgent->setPhaseStream(QStringLiteral("stopping"),
+                                      QStringLiteral("ended"), false);
+        m_healthAgent->submitReport();
+    }
     m_client->post(QStringLiteral("/sessions/") + id.trimmed() + QStringLiteral("/stop"),
                    QJsonObject(), true, CryptoUtil::randomUuid(),
-                   [this, id](const ApiResult &result) {
+                   [this, id, stopCurrentLease](const ApiResult &result) {
                        if (!result.ok) {
+                           if (stopCurrentLease && m_healthAgent != nullptr &&
+                                   m_leaseId == id.trimmed()) {
+                               // The lease is still ours: keep reporting so a
+                               // failed stop does not turn into a silent
+                               // session that the server later drains.
+                               m_healthAgent->setPhaseStream(
+                                   QStringLiteral("active"),
+                                   QStringLiteral("detached"), false);
+                               m_healthAgent->submitReport();
+                           }
                            failFromResult(QStringLiteral("session_stop"), result,
                                           [this, id]() { stopSession(id); });
                            return;
                        }
-                       emit response(QStringLiteral("session_stop"), sessionData(result.json));
+                       if (stopCurrentLease && m_healthAgent != nullptr &&
+                               m_leaseId == id.trimmed()) {
+                           // The server has closed the lease; bound the final
+                           // reporter shutdown so the UI does not wait on a
+                           // dead network.
+                           m_healthAgent->finalize(1000);
+                       }
+                       const QString currentLease = m_leaseId;
+                       ++m_sessionMutationSeq;
+                       const QVariantMap payload = sessionData(result.json);
+                       if (currentLease == id.trimmed()) {
+                           setLeaseId(QString());
+                           // The lease is over: its one-shot material is dead.
+                           clearStoredConnectMaterial();
+                       }
+                       else if (!currentLease.isEmpty()) {
+                           // A stale page stopped an older lease; keep tracking
+                           // the live one and its material.
+                           setLeaseId(currentLease);
+                       }
+                       else {
+                           const QJsonObject material = loadConnectMaterial();
+                           if (material.value(QStringLiteral("session_id")).toString() ==
+                                   id.trimmed()) {
+                               clearStoredConnectMaterial();
+                           }
+                           // The response may echo the stopped session; do not
+                           // resume tracking a lease this call just ended.
+                           setLeaseId(currentLease);
+                       }
+                       emit response(QStringLiteral("session_stop"), payload);
                    });
 }
 
-void LegionApi::extendSession(const QString &id, const QString &amount)
+void LegionApi::connectSession(const QString &id)
 {
-    if (!ensureAccount(QStringLiteral("session_extend"))) {
+    if (!ensureAccount(QStringLiteral("session_connect"))) {
         return;
     }
-    if (id.trimmed().isEmpty()) {
-        fail(QStringLiteral("session_extend"), QStringLiteral("validation_error"),
+    const QString leaseId = id.trimmed();
+    if (leaseId.isEmpty()) {
+        fail(QStringLiteral("session_connect"), QStringLiteral("validation_error"),
              QStringLiteral("Сеанс не найден."));
         return;
     }
-
-    QString normalizedAmount;
-    if (!normalizeAmount(amount, &normalizedAmount)) {
-        fail(QStringLiteral("session_extend"), QStringLiteral("validation_error"),
-             QStringLiteral("Сумма должна быть от 1 до 10 000 рублей."));
-        return;
-    }
-
+    // The user is connecting to an already prepared lease.
+    setHealthPhase(QStringLiteral("connecting"));
     setBusy(true);
     clearError();
 
-    const QString requestId = CryptoUtil::randomUuid();
-    QJsonObject body;
-    body.insert(QStringLiteral("amount"), normalizedAmount);
-    body.insert(QStringLiteral("client_request_id"), requestId);
-    // Contract §9 names the extend key `request_id`; accept both spellings.
-    body.insert(QStringLiteral("request_id"), requestId);
-
-    m_client->post(QStringLiteral("/sessions/") + id.trimmed() + QStringLiteral("/extend"),
-                   body, true, requestId, [this](const ApiResult &result) {
-                       if (!result.ok) {
-                           failFromResult(QStringLiteral("session_extend"), result);
-                           return;
-                       }
-
-                       QString publicId =
-                           result.json.value(QStringLiteral("public_id")).toString();
-                       if (publicId.isEmpty()) {
-                           publicId = result.json.value(QStringLiteral("intent"))
-                                          .toObject()
-                                          .value(QStringLiteral("public_id"))
-                                          .toString();
-                       }
-                       const QString handoffUrl =
-                           result.json.value(QStringLiteral("handoff_url")).toString();
-
-                       openHandoffForIntent(
-                           publicId, handoffUrl,
-                           [this, publicId](const QString &url) {
-                               if (!url.isEmpty()) {
-                                   openExternal(url);
-                               }
-
-                               QVariantMap data;
-                               data.insert(QStringLiteral("public_id"), publicId);
-                               data.insert(QStringLiteral("handoff_url"), url);
-                               emit response(QStringLiteral("session_extend"), data);
-
-                               setBusy(false);
-                               if (!publicId.isEmpty()) {
-                                   startIntentPolling(publicId);
-                               }
-                           },
-                           [this](const ApiResult &failure) {
-                               failFromResult(QStringLiteral("session_extend"), failure);
-                           });
-                   });
-}
-
-void LegionApi::reconnectSession(const QString &id)
-{
-    if (!ensureAccount(QStringLiteral("session_reconnect"))) {
-        return;
-    }
-    if (id.trimmed().isEmpty()) {
-        fail(QStringLiteral("session_reconnect"), QStringLiteral("validation_error"),
-             QStringLiteral("Сеанс не найден."));
-        return;
+    // Never ask the server for a second material while a valid copy is still
+    // in the vault: /connect is one-shot and a replay burns the lease.
+    const QJsonObject pending = loadConnectMaterial();
+    if (pending.value(QStringLiteral("session_id")).toString().trimmed() == leaseId) {
+        const QJsonObject payload = pending.value(QStringLiteral("payload")).toObject();
+        if (!payload.isEmpty()) {
+            setBusy(false);
+            setLeaseId(leaseId);
+            ++m_sessionMutationSeq;
+            // The persisted copy can carry the lease health token from the
+            // original /connect response, so resume reporting before the
+            // network layer starts.
+            startHealthAgent(payload, leaseId);
+            emit response(QStringLiteral("session_connect"), payload.toVariantMap());
+            emit connectMaterialReady(leaseId, payload.toVariantMap());
+            return;
+        }
     }
 
-    m_client->post(QStringLiteral("/sessions/") + id.trimmed() +
-                       QStringLiteral("/reconnect"),
+    m_client->post(QStringLiteral("/sessions/") + leaseId + QStringLiteral("/connect"),
                    QJsonObject(), true, CryptoUtil::randomUuid(),
-                   [this, id](const ApiResult &result) {
+                   [this, leaseId](const ApiResult &result) {
+                       setBusy(false);
                        if (!result.ok) {
-                           failFromResult(QStringLiteral("session_reconnect"), result,
-                                          [this, id]() { reconnectSession(id); });
+                           if (result.errorCode == QLatin1String("connect_material_consumed")) {
+                               // The server will not issue a second key for
+                               // this lease. Drop our copy so a retry cannot
+                               // replay a consumed token.
+                               clearStoredConnectMaterial();
+                           }
+                           failFromResult(QStringLiteral("session_connect"), result);
                            return;
                        }
-                       emit response(QStringLiteral("session_reconnect"),
-                                     sessionData(result.json));
+
+                       if (m_logoutInProgress || m_state != QLatin1String("signed_in")) {
+                           // The user signed out while /connect was in flight.
+                           // Drop the material instead of starting NetBird for a
+                           // signed-out account; the lease stop is already in
+                           // flight and the watchdog is the backstop.
+                           clearStoredConnectMaterial();
+                           return;
+                       }
+
+                       const QString sessionId = result.json
+                           .value(QStringLiteral("session_id")).toString(leaseId);
+                       setLeaseId(sessionId);
+                       // Persist before any UI sees it: a page change, a QML
+                       // error or an app restart must not lose the only copy of
+                       // the one-shot material.
+                       persistConnectMaterial(sessionId, result.json);
+                       startHealthAgent(result.json, sessionId);
+                       ++m_sessionMutationSeq;
+
+                       // The shell is the persistent owner of the connect
+                       // command; pages only render the progress.
+                       emit response(QStringLiteral("session_connect"),
+                                     result.json.toVariantMap());
+                       emit connectMaterialReady(sessionId, result.json.toVariantMap());
                    });
 }
 
@@ -2176,6 +3677,7 @@ void LegionApi::claimQueue(const QString &id)
         return;
     }
 
+    // The claim creates a lease and starts provisioning.
     m_client->post(QStringLiteral("/queue/") + id.trimmed() + QStringLiteral("/claim"),
                    QJsonObject(), true, CryptoUtil::randomUuid(),
                    [this, id](const ApiResult &result) {
@@ -2184,7 +3686,10 @@ void LegionApi::claimQueue(const QString &id)
                                           [this, id]() { claimQueue(id); });
                            return;
                        }
+                       ++m_sessionMutationSeq;
                        emit response(QStringLiteral("queue_claim"), sessionData(result.json));
+                       setHealthPhase(QStringLiteral("preparing"));
+                       startHealthAgent(result.json, m_leaseId);
                    });
 }
 
@@ -2192,16 +3697,28 @@ void LegionApi::openExternal(const QString &url)
 {
     const QUrl parsed(url.trimmed(), QUrl::StrictMode);
     const QString scheme = parsed.scheme().toLower();
+    const bool isWeb = scheme == QLatin1String("https") ||
+                       scheme == QLatin1String("legiongames");
+    const bool isMail = scheme == QLatin1String("mailto") && !parsed.path().isEmpty();
 
-    if (!parsed.isValid() ||
-        (scheme != QLatin1String("https") && scheme != QLatin1String("legiongames")) ||
-        parsed.host().isEmpty()) {
+    if (!parsed.isValid() || (!isWeb && !isMail) ||
+        (isWeb && parsed.host().isEmpty())) {
         fail(QStringLiteral("open_external"), QStringLiteral("invalid_url"),
              QStringLiteral("Ссылка не поддерживается."));
         return;
     }
 
     QDesktopServices::openUrl(parsed);
+}
+
+void LegionApi::openInstallFolder()
+{
+    const QString dir = QCoreApplication::applicationDirPath();
+    if (dir.isEmpty() || !QDesktopServices::openUrl(QUrl::fromLocalFile(dir))) {
+        fail(QStringLiteral("open_install"),
+             QStringLiteral("open_failed"),
+             QStringLiteral("Не удалось открыть папку приложения."));
+    }
 }
 
 void LegionApi::openLogFolder()
@@ -2216,6 +3733,25 @@ void LegionApi::openLogFolder()
     if (!QDesktopServices::openUrl(QUrl::fromLocalFile(logDir))) {
         fail(QStringLiteral("open_logs"), QStringLiteral("logs_unavailable"),
              QStringLiteral("Не удалось открыть папку с логами."));
+    }
+}
+
+QString LegionApi::vaultPath() const
+{
+    const QString base = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    if (base.isEmpty()) {
+        return QString();
+    }
+    return QDir::toNativeSeparators(base + QStringLiteral("/vault"));
+}
+
+void LegionApi::openVaultFolder()
+{
+    const QString path = vaultPath();
+    if (path.isEmpty() || !QDesktopServices::openUrl(QUrl::fromLocalFile(path))) {
+        fail(QStringLiteral("open_vault"),
+             QStringLiteral("open_failed"),
+             QStringLiteral("Не удалось открыть папку хранилища."));
     }
 }
 
@@ -2257,16 +3793,40 @@ void LegionApi::notifyPaymentReturn(const QString &publicId)
 QVariantMap LegionApi::sessionData(const QJsonObject &json)
 {
     QVariantMap data;
+    QJsonObject session;
     if (json.contains(QStringLiteral("session"))) {
+        session = json.value(QStringLiteral("session")).toObject();
         data.insert(QStringLiteral("session"),
                     json.value(QStringLiteral("session")).toVariant());
     }
     else if (!json.isEmpty()) {
+        session = json;
         data.insert(QStringLiteral("session"),
                     QVariant::fromValue(json.toVariantMap()));
     }
     else {
         data.insert(QStringLiteral("session"), QVariant());
+    }
+
+    // Track the server lease id so logout/quit can stop exactly this lease and
+    // StreamSegue can end it when the stream finishes. A terminal session is
+    // not stoppable and must not keep a stale id around.
+    const QString sessionId = session.value(QStringLiteral("id")).toString();
+    const QString status = session.value(QStringLiteral("status")).toString();
+    if (sessionId.isEmpty() || status == QLatin1String("expired") ||
+            status == QLatin1String("stopped")) {
+        setLeaseId(QString());
+    }
+    else {
+        setLeaseId(sessionId);
+        if (status == QLatin1String("active") && m_connectPending) {
+            // An active lease has already consumed its one-shot material. Drop
+            // a leftover copy from a crash after the PIN relay.
+            const QJsonObject material = loadConnectMaterial();
+            if (material.value(QStringLiteral("session_id")).toString() == sessionId) {
+                clearStoredConnectMaterial();
+            }
+        }
     }
     return data;
 }
@@ -2303,6 +3863,21 @@ QStringList LegionApi::wordsFromJson(const QJsonObject &json)
                 words.append(part.trimmed().toLower());
             }
             return words;
+        }
+    }
+
+    if (!value.isArray()) {
+        value = json.value(QStringLiteral("recovery_phrase"));
+        if (value.isString()) {
+            const QStringList parts =
+                value.toString().split(QLatin1Char(' '), Qt::SkipEmptyParts);
+            if (parts.size() == 8) {
+                QStringList words;
+                for (const QString &part : parts) {
+                    words.append(part.trimmed().toLower());
+                }
+                return words;
+            }
         }
     }
 
