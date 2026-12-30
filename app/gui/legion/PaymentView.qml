@@ -16,7 +16,6 @@ LegionView {
     // form | waiting | succeeded | failed | canceled | refunded | timeout
     property string stage: "form"
     property int amount: 500
-    property int selectedClubId: -1
     property string publicId: ""
     property string handoffUrl: ""
     property real handoffAt: 0
@@ -27,30 +26,7 @@ LegionView {
     property int pollTries: 0
     property bool submitting: false
 
-    readonly property int clubId: {
-        if (selectedClubId > 0) {
-            return selectedClubId
-        }
-        if (params && params.clubId !== undefined) {
-            return params.clubId
-        }
-        return -1
-    }
-
-    readonly property string clubName: {
-        if (shell && clubId > 0) {
-            var name = shell.clubName(clubId)
-            if (name.length > 0) {
-                return name
-            }
-        }
-        if (params && params.clubName) {
-            return params.clubName
-        }
-        return qsTr("Клуб не выбран")
-    }
-
-    readonly property bool canPay: clubId > 0 && amount >= 1 && amount <= 10000 && !submitting
+    readonly property bool canPay: amount >= 1 && amount <= 10000 && !submitting
     readonly property bool waiting: stage === "waiting"
     property bool handoffFresh: false
     property bool reissuing: false
@@ -71,13 +47,9 @@ LegionView {
         handoffAt = 0
         handoffFresh = false
         promoCode = ""
-        selectedClubId = -1
         stage = "form"
         if (shell) {
             shell.refreshWallet()
-            if (shell.catalog.length === 0) {
-                shell.loadCatalog(false)
-            }
         }
         if (params && params.publicId) {
             publicId = String(params.publicId)
@@ -90,9 +62,6 @@ LegionView {
             }
             pollTimer.start()
             return
-        }
-        if (params && params.clubId !== undefined) {
-            selectedClubId = params.clubId
         }
         if (params && params.promoCode) {
             promoCode = String(params.promoCode)
@@ -126,7 +95,7 @@ LegionView {
         }
         clearError()
         submitting = true
-        if (!Api.createTopup(api, clubId, (amount * 1.0).toFixed(2), promoCode)) {
+        if (!Api.createTopup(api, (amount * 1.0).toFixed(2), promoCode)) {
             submitting = false
             showError("unsupported_capability", "", "topup")
         }
@@ -300,7 +269,6 @@ LegionView {
         anchors.right: parent.right
         anchors.margins: Theme.spaceXl
         title: qsTr("Пополнение")
-        subtitle: payment.clubName
     }
 
     LegionScrollView {
@@ -347,60 +315,6 @@ LegionView {
                         color: Theme.textMuted
                         font.pointSize: Theme.fontTitle
                         wrapMode: Text.Wrap
-                    }
-
-                    // Club picker (when opened from the wallet). The club id is
-                    // still sent with the intent for provenance, promo and
-                    // receipt, while the balance is account-wide.
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        visible: payment.clubId <= 0
-                        spacing: Theme.spaceS
-
-                        Label {
-                            text: qsTr("Выберите клуб")
-                            color: Theme.textMuted
-                            font.pointSize: Theme.fontSubtitle
-                        }
-
-                        Repeater {
-                            model: payment.shell ? payment.shell.catalog : []
-
-                            delegate: Rectangle {
-                                Layout.fillWidth: true
-                                Layout.preferredHeight: 52
-                                radius: Theme.radiusS
-                                color: payment.selectedClubId === modelData.id ? "#221414" : Theme.panelAlt
-                                border.width: 1
-                                border.color: payment.selectedClubId === modelData.id ? Theme.accent : Theme.line
-
-                                RowLayout {
-                                    anchors.fill: parent
-                                    anchors.leftMargin: Theme.spaceL
-                                    anchors.rightMargin: Theme.spaceL
-
-                                    Label {
-                                        Layout.fillWidth: true
-                                        text: modelData.name
-                                        color: Theme.text
-                                        font.pointSize: Theme.fontLarge
-                                        font.bold: true
-                                    }
-
-                                    Label {
-                                        text: Theme.pricePerHour(modelData.price_per_hour)
-                                        color: Theme.textMuted
-                                        font.pointSize: Theme.fontSubtitle
-                                    }
-                                }
-
-                                MouseArea {
-                                    anchors.fill: parent
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: payment.selectedClubId = modelData.id
-                                }
-                            }
-                        }
                     }
 
                     Label {
@@ -481,10 +395,10 @@ LegionView {
                     BalancePanel {
                         Layout.fillWidth: true
                         Layout.preferredHeight: 88
-                        clubName: payment.clubName
+                        title: qsTr("Общий баланс")
                         balance: payment.walletBalance
                         bonus: payment.walletBonus
-                        minutes: payment.minutes
+                        minutes: -1
                     }
 
                     ErrorBanner {
@@ -705,10 +619,10 @@ LegionView {
                         Layout.fillWidth: true
                         Layout.preferredHeight: 88
                         visible: payment.stage === "succeeded"
-                        clubName: payment.clubName
+                        title: qsTr("Общий баланс")
                         balance: payment.walletBalance
                         bonus: payment.walletBonus
-                        minutes: payment.minutes
+                        minutes: -1
                     }
 
                     Label {
@@ -760,16 +674,8 @@ LegionView {
                         LegionButton {
                             kind: "primary"
                             visible: payment.stage === "succeeded"
-                            text: qsTr("К клубу")
-                            onClicked: {
-                                if (payment.clubId > 0) {
-                                    payment.go("qrc:/gui/legion/ClubDetailView.qml",
-                                               { clubId: payment.clubId, name: payment.clubName })
-                                }
-                                else {
-                                    payment.goSection("wallet")
-                                }
-                            }
+                            text: qsTr("К кошельку")
+                            onClicked: payment.goSection("wallet")
                         }
 
                         LegionButton {
@@ -788,10 +694,6 @@ LegionView {
         }
     }
 
-    readonly property var walletRow: shell ? shell.walletFor(clubId) : null
     readonly property real walletBalance: shell ? shell.walletBalance : 0
     readonly property real walletBonus: shell ? shell.walletBonus : 0
-    readonly property int minutes: walletRow && walletRow.minutes !== undefined &&
-                                   walletRow.minutes !== null
-                                   ? Number(walletRow.minutes) : -1
 }

@@ -3122,20 +3122,15 @@ void LegionApi::getWalletHistory(const QString &cursor)
                   });
 }
 
-void LegionApi::createTopup(int clubId, const QString &amount)
+void LegionApi::createTopup(const QString &amount)
 {
-    createTopupWithPromo(clubId, amount, QString());
+    createTopupWithPromo(amount, QString());
 }
 
-void LegionApi::createTopupWithPromo(int clubId, const QString &amount,
+void LegionApi::createTopupWithPromo(const QString &amount,
                                      const QString &promoCode)
 {
     if (!ensureAccount(QStringLiteral("topup"))) {
-        return;
-    }
-    if (clubId <= 0) {
-        fail(QStringLiteral("topup"), QStringLiteral("validation_error"),
-             QStringLiteral("Выберите клуб."));
         return;
     }
 
@@ -3152,7 +3147,6 @@ void LegionApi::createTopupWithPromo(int clubId, const QString &amount,
 
     const QString requestId = CryptoUtil::randomUuid();
     QJsonObject body;
-    body.insert(QStringLiteral("club_id"), clubId);
     body.insert(QStringLiteral("amount"), normalizedAmount);
     body.insert(QStringLiteral("purchase_type"), QStringLiteral("topup"));
     body.insert(QStringLiteral("promo_code"),
@@ -3160,11 +3154,11 @@ void LegionApi::createTopupWithPromo(int clubId, const QString &amount,
     body.insert(QStringLiteral("client_request_id"), requestId);
 
     m_client->post(QStringLiteral("/payments/intents"), body, true, requestId,
-                   [this, clubId, normalizedAmount, promo](const ApiResult &intent) {
+                   [this, normalizedAmount, promo](const ApiResult &intent) {
                        if (!intent.ok) {
                            failFromResult(QStringLiteral("topup"), intent,
-                                          [this, clubId, normalizedAmount, promo]() {
-                                              createTopupWithPromo(clubId, normalizedAmount, promo);
+                                          [this, normalizedAmount, promo]() {
+                                              createTopupWithPromo(normalizedAmount, promo);
                                           });
                            return;
                        }

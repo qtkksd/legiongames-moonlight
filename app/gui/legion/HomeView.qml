@@ -630,9 +630,7 @@ LegionView {
                                                               name: modelData.name })
                                                 }
                                                 else {
-                                                    home.go("qrc:/gui/legion/PaymentView.qml",
-                                                            { clubId: modelData.id,
-                                                              clubName: modelData.name })
+                                                    home.go("qrc:/gui/legion/PaymentView.qml", {})
                                                 }
                                             }
                                         }

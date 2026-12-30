@@ -55,9 +55,8 @@ LegionView {
     readonly property int freeUnits: club ? Number(club.free_units || 0) : 0
     readonly property var balance: shell ? shell.walletBalance : 0
     readonly property real bonus: shell ? shell.walletBonus : 0
-    readonly property int minutes: walletRow && walletRow.minutes !== undefined &&
-                                   walletRow.minutes !== null
-                                   ? Number(walletRow.minutes) : -1
+    readonly property int minutes: shell && clubId > 0
+                                   ? shell.walletMinutesFor(clubId) : -1
     readonly property real money: Number(balance || 0)
     readonly property real minutePrice: club ? Number(club.price_per_minute || 0) : 0
     readonly property bool enoughForMinute: money > 0 &&
@@ -645,18 +644,14 @@ LegionView {
                                     detail.startSession()
                                 }
                                 else {
-                                    detail.go("qrc:/gui/legion/PaymentView.qml",
-                                              { clubId: detail.clubId,
-                                                clubName: detail.clubName })
+                                    detail.go("qrc:/gui/legion/PaymentView.qml", {})
                                 }
                             }
                             else if (detail.hasFunds) {
                                 detail.joinQueue()
                             }
                             else {
-                                detail.go("qrc:/gui/legion/PaymentView.qml",
-                                          { clubId: detail.clubId,
-                                            clubName: detail.clubName })
+                                detail.go("qrc:/gui/legion/PaymentView.qml", {})
                             }
                         }
                     }
@@ -666,8 +661,7 @@ LegionView {
                         visible: detail.freeUnits > 0 ? detail.enoughForMinute
                                                       : detail.hasFunds
                         text: qsTr("Пополнить")
-                        onClicked: detail.go("qrc:/gui/legion/PaymentView.qml",
-                                             { clubId: detail.clubId, clubName: detail.clubName })
+                        onClicked: detail.go("qrc:/gui/legion/PaymentView.qml", {})
                     }
 
                     LegionButton {
@@ -680,5 +674,4 @@ LegionView {
         }
     }
 
-    readonly property var walletRow: shell ? shell.walletFor(clubId) : null
 }

@@ -141,8 +141,8 @@ public:
     Q_INVOKABLE void getClub(const QString &slug);
     Q_INVOKABLE void getWallet();
     Q_INVOKABLE void getWalletHistory(const QString &cursor);
-    Q_INVOKABLE void createTopup(int clubId, const QString &amount);
-    Q_INVOKABLE void createTopupWithPromo(int clubId, const QString &amount,
+    Q_INVOKABLE void createTopup(const QString &amount);
+    Q_INVOKABLE void createTopupWithPromo(const QString &amount,
                                           const QString &promoCode);
     Q_INVOKABLE void pollIntent(const QString &publicId);
 

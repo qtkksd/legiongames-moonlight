@@ -11,8 +11,8 @@ QtObject {
 
     property var session: null
     property var queueEntry: null
-    // Raw /app/v1/wallet payload: the single-account object, or a legacy
-    // per-club array. Helpers below accept both shapes.
+    // Raw /app/v1/wallet payload: single account balance plus per-club rows
+    // carrying only the server-estimated play time.
     property var wallet: ({})
     readonly property var walletClubs: Api.walletClubsOf(wallet)
     readonly property real walletTotal: Api.walletBalance(wallet)
@@ -231,14 +231,6 @@ QtObject {
 
     function clubName(id) {
         return Api.clubName(catalog, id)
-    }
-
-    function walletFor(clubId) {
-        return Api.walletFor(wallet, clubId)
-    }
-
-    function balanceFor(clubId) {
-        return Api.balanceFor(wallet, clubId)
     }
 
     function walletMinutesFor(clubId) {

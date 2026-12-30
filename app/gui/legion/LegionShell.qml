@@ -530,14 +530,6 @@ Item {
         queryStore.updateClub(updated)
     }
 
-    function walletFor(clubId) {
-        return queryStore.walletFor(clubId)
-    }
-
-    function balanceFor(clubId) {
-        return queryStore.balanceFor(clubId)
-    }
-
     function walletMinutesFor(clubId) {
         return queryStore.walletMinutesFor(clubId)
     }
@@ -1053,8 +1045,8 @@ Item {
                 }
             }
             else if (op === "wallet") {
-                // Keep the whole payload so the top-level single balance is
-                // available alongside the per-club estimated minutes.
+                // Keep the whole payload: account-wide balance plus the
+                // per-club estimated minutes.
                 shell.wallet = data ? data : ({})
                 shell.walletInFlight = false
                 shell.walletFetchedAt = Date.now()

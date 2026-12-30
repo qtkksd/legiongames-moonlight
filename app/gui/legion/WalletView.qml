@@ -150,26 +150,9 @@ LegionView {
         return qsTr("Клуб")
     }
 
-    // Payment still carries a club id for provenance, promo and receipt, but
-    // the money goes to the single shared balance. Use the first known club
-    // when no specific club row was chosen.
-    function topUp(clubId) {
-        var id = (clubId !== undefined && clubId !== null && Number(clubId) > 0)
-                 ? Number(clubId) : -1
-        if (id <= 0 && rows.length > 0 && rows[0].club_id !== undefined) {
-            id = Number(rows[0].club_id)
-        }
-        if (id <= 0 && shell && shell.catalog.length > 0 &&
-                shell.catalog[0].id !== undefined) {
-            id = Number(shell.catalog[0].id)
-        }
-        if (id > 0) {
-            wallet.go("qrc:/gui/legion/PaymentView.qml",
-                      { clubId: id, clubName: wallet.clubName(id) })
-        }
-        else {
-            wallet.goSection("clubs")
-        }
+    // Single account-level top-up entry point; no club is selected or sent.
+    function topUp() {
+        wallet.go("qrc:/gui/legion/PaymentView.qml", {})
     }
 
     PageHeader {
@@ -246,7 +229,7 @@ LegionView {
                             id: topUpButton
                             kind: "secondary"
                             text: qsTr("Пополнить")
-                            onClicked: wallet.topUp(-1)
+                            onClicked: wallet.topUp()
                             Component.onCompleted: firstButton = topUpButton
                         }
                     }
@@ -267,7 +250,7 @@ LegionView {
                 height: 220
                 visible: wallet.empty
                 title: qsTr("Баланс пока пуст")
-                text: qsTr("Выберите клуб и пополните баланс — оплата откроется в браузере.")
+                text: qsTr("Пополните общий баланс — оплата откроется в браузере.")
                 actionText: qsTr("Выбрать клуб")
                 onAction: wallet.goSection("clubs")
             }
@@ -322,12 +305,6 @@ LegionView {
                                     color: Theme.textMuted
                                     font.pointSize: Theme.fontSmall
                                 }
-                            }
-
-                            LegionButton {
-                                kind: "secondary"
-                                text: qsTr("Пополнить")
-                                onClicked: wallet.topUp(modelData.club_id)
                             }
                         }
                     }
