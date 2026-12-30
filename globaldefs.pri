@@ -1,6 +1,8 @@
 # Support debug and release builds from command line for CI
 CONFIG += debug_and_release
 
+QT_PREFIX = $$[QT_INSTALL_PREFIX]
+
 # Ensure symbols are always generated
 CONFIG += force_debug_info
 
@@ -15,7 +17,7 @@ CONFIG(release, debug|release) {
     QMAKE_CXXFLAGS += -guard:cf -guard:ehcont
     QMAKE_LFLAGS += -guard:cf -guard:ehcont
 
-    contains(QT_ARCH, x86_64) {
+    !contains(QT_PREFIX, .*_arm64.*):contains(QT_ARCH, x86_64) {
         QMAKE_LFLAGS += -cetcompat
     }
 }

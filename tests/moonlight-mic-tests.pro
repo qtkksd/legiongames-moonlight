@@ -55,14 +55,14 @@ INCLUDEPATH += \
     ../app \
     ../moonlight-common-c/moonlight-common-c/src
 
+QT_PREFIX = $$[QT_INSTALL_PREFIX]
 win32 {
-    contains(QT_ARCH, x86_64) {
-        LIBS += -L$$PWD/../libs/windows/lib/x64
-        INCLUDEPATH += $$PWD/../libs/windows/include/x64 $$PWD/../libs/windows/include/x64/SDL2
-    }
-    contains(QT_ARCH, arm64) {
+    contains(QT_PREFIX, .*_arm64.*) {
         LIBS += -L$$PWD/../libs/windows/lib/arm64
         INCLUDEPATH += $$PWD/../libs/windows/include/arm64 $$PWD/../libs/windows/include/arm64/SDL2
+    } else:contains(QT_ARCH, x86_64) {
+        LIBS += -L$$PWD/../libs/windows/lib/x64
+        INCLUDEPATH += $$PWD/../libs/windows/include/x64 $$PWD/../libs/windows/include/x64/SDL2
     }
     INCLUDEPATH += $$PWD/../libs/windows/include
     LIBS += ws2_32.lib winmm.lib
