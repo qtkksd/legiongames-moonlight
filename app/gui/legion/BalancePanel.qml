@@ -4,11 +4,12 @@ import QtQuick.Layouts 1.3
 
 import "Theme.js" as Theme
 
-// Per-club wallet summary: balance, bonus and the estimated play time.
+// Account balance summary: shared balance, bonus and the estimated play time
+// at the selected club's tariff.
 NeonFrame {
     id: panel
 
-    property string title: qsTr("Баланс клуба")
+    property string title: qsTr("Баланс")
     property var balance: "0"
     property var bonus: "0"
     property int minutes: -1

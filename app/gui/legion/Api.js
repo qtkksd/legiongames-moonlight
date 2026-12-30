@@ -205,11 +205,11 @@ function getAccountSummary(api) {
     return call0(api, "getAccountSummary")
 }
 
-function createTopup(api, clubId, amount, promoCode) {
+function createTopup(api, amount, promoCode) {
     if (promoCode && String(promoCode).length > 0 && has(api, "createTopupWithPromo")) {
-        return call3(api, "createTopupWithPromo", clubId, amount, String(promoCode))
+        return call2(api, "createTopupWithPromo", amount, String(promoCode))
     }
-    return call2(api, "createTopup", clubId, amount)
+    return call1(api, "createTopup", amount)
 }
 
 function pollIntent(api, publicId) {
@@ -347,6 +347,9 @@ function entryOf(data) {
     return data.entry
 }
 
+// Wallet payload: { balance, main, bonus, clubs: [{ club_id, club, minutes }] }.
+// The balance is account-wide; each club row only carries the server-estimated
+// play time at that club's tariff from the shared balance.
 function walletClubsOf(data) {
     if (!data || !data.clubs) {
         return []
@@ -405,59 +408,45 @@ function clubName(clubs, id) {
     return club && club.name ? club.name : ""
 }
 
-function walletFor(walletClubs, id) {
-    if (!walletClubs) {
-        return null
+function walletNumber(value) {
+    if (value === undefined || value === null || value === "") {
+        return 0
     }
-    for (var i = 0; i < walletClubs.length; i++) {
-        if (String(walletClubs[i].club_id) === String(id)) {
-            return walletClubs[i]
+    return Number(value)
+}
+
+function walletBalance(wallet) {
+    return wallet ? walletNumber(wallet.balance) : 0
+}
+
+function walletMain(wallet) {
+    return wallet ? walletNumber(wallet.main) : 0
+}
+
+function walletBonus(wallet) {
+    return wallet ? walletNumber(wallet.bonus) : 0
+}
+
+// Estimated play time for one club, computed by the server at that club's
+// tariff from the shared account balance.
+function walletMinutesFor(wallet, id) {
+    var clubs = walletClubsOf(wallet)
+    for (var i = 0; i < clubs.length; i++) {
+        var row = clubs[i]
+        if (!row) {
+            continue
+        }
+        var matches = String(row.club_id) === String(id) ||
+                      (row.club && row.club.id !== undefined &&
+                       String(row.club.id) === String(id))
+        if (matches) {
+            if (row.minutes === undefined || row.minutes === null) {
+                return -1
+            }
+            return Number(row.minutes)
         }
     }
-    return null
-}
-
-function balanceFor(walletClubs, id) {
-    var row = walletFor(walletClubs, id)
-    return row ? clubTotal(row) : 0
-}
-
-// The server may expose the refundable main part explicitly. Older payloads
-// carry `balance` as the whole club balance and `bonus` as the non-refundable
-// part, so main = balance - bonus in that case.
-function clubMain(row) {
-    if (!row) {
-        return 0
-    }
-    if (row.main !== undefined && row.main !== null) {
-        return Number(row.main)
-    }
-    return Math.max(0, Number(row.balance || 0) - Number(row.bonus || 0))
-}
-
-function clubBonus(row) {
-    return row ? Number(row.bonus || 0) : 0
-}
-
-function clubTotal(row) {
-    if (!row) {
-        return 0
-    }
-    if (row.total !== undefined && row.total !== null) {
-        return Number(row.total)
-    }
-    return clubMain(row) + clubBonus(row)
-}
-
-function totalBalance(walletClubs) {
-    var total = 0
-    if (!walletClubs) {
-        return total
-    }
-    for (var i = 0; i < walletClubs.length; i++) {
-        total += clubTotal(walletClubs[i])
-    }
-    return total
+    return -1
 }
 
 // ---- gamification and account summary -----------------------------------

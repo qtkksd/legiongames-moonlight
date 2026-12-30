@@ -11,7 +11,13 @@ QtObject {
 
     property var session: null
     property var queueEntry: null
-    property var wallet: []
+    // Raw /app/v1/wallet payload: single account balance plus per-club rows
+    // carrying only the server-estimated play time.
+    property var wallet: ({})
+    readonly property var walletClubs: Api.walletClubsOf(wallet)
+    readonly property real walletTotal: Api.walletBalance(wallet)
+    readonly property real walletMain: Api.walletMain(wallet)
+    readonly property real walletBonus: Api.walletBonus(wallet)
     property var catalog: []
     property string catalogAt: ""
     property bool catalogLoading: false
@@ -227,11 +233,7 @@ QtObject {
         return Api.clubName(catalog, id)
     }
 
-    function walletFor(clubId) {
-        return Api.walletFor(wallet, clubId)
-    }
-
-    function balanceFor(clubId) {
-        return Api.balanceFor(wallet, clubId)
+    function walletMinutesFor(clubId) {
+        return Api.walletMinutesFor(wallet, clubId)
     }
 }

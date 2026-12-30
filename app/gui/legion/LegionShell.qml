@@ -154,6 +154,11 @@ Item {
     property alias session: queryStore.session
     property alias queueEntry: queryStore.queueEntry
     property alias wallet: queryStore.wallet
+    readonly property var walletClubs: queryStore.walletClubs
+    readonly property real walletTotal: queryStore.walletTotal
+    readonly property real walletBalance: queryStore.walletTotal
+    readonly property real walletMain: queryStore.walletMain
+    readonly property real walletBonus: queryStore.walletBonus
     property alias catalog: queryStore.catalog
     property alias catalogAt: queryStore.catalogAt
     property alias catalogLoading: queryStore.catalogLoading
@@ -525,12 +530,8 @@ Item {
         queryStore.updateClub(updated)
     }
 
-    function walletFor(clubId) {
-        return queryStore.walletFor(clubId)
-    }
-
-    function balanceFor(clubId) {
-        return queryStore.balanceFor(clubId)
+    function walletMinutesFor(clubId) {
+        return queryStore.walletMinutesFor(clubId)
     }
 
     function primeApp() {
@@ -1044,7 +1045,9 @@ Item {
                 }
             }
             else if (op === "wallet") {
-                shell.wallet = Api.walletClubsOf(data)
+                // Keep the whole payload: account-wide balance plus the
+                // per-club estimated minutes.
+                shell.wallet = data ? data : ({})
                 shell.walletInFlight = false
                 shell.walletFetchedAt = Date.now()
                 if (shell.walletDirty) {

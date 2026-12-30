@@ -5,14 +5,16 @@ import QtQuick.Layouts 1.3
 import "Api.js" as Api
 import "Theme.js" as Theme
 
-// Wallet: per-club balance, bonus and the estimated minutes left.
-// The wallet is always per club; there is no shared balance.
+// Wallet: one account-wide balance for all clubs plus the estimated play
+// time at each club's tariff from that shared balance.
 LegionView {
     id: wallet
 
-    readonly property var rows: shell ? shell.wallet : []
-    readonly property real total: Api.totalBalance(rows)
-    readonly property bool empty: rows.length === 0
+    readonly property var rows: shell ? shell.walletClubs : []
+    readonly property real total: shell ? shell.walletTotal : 0
+    readonly property real mainBalance: shell ? shell.walletMain : 0
+    readonly property real bonusBalance: shell ? shell.walletBonus : 0
+    readonly property bool empty: total <= 0
 
     property var historyItems: []
     property string historyCursor: ""
@@ -133,9 +135,24 @@ LegionView {
     }
 
     function focusFirst() {
-        if (rows.length > 0 && firstButton !== null) {
+        if (firstButton !== null) {
             firstButton.forceActiveFocus()
         }
+    }
+
+    function clubLabel(row) {
+        if (row && row.club && row.club.name) {
+            return String(row.club.name)
+        }
+        if (row && row.club_id !== undefined) {
+            return wallet.clubName(row.club_id)
+        }
+        return qsTr("Клуб")
+    }
+
+    // Single account-level top-up entry point; no club is selected or sent.
+    function topUp() {
+        wallet.go("qrc:/gui/legion/PaymentView.qml", {})
     }
 
     PageHeader {
@@ -175,7 +192,7 @@ LegionView {
                     spacing: Theme.spaceS
 
                     Label {
-                        text: qsTr("Баланс")
+                        text: qsTr("Общий баланс")
                         color: Theme.textMuted
                         font.pointSize: Theme.fontSmall
                     }
@@ -187,10 +204,40 @@ LegionView {
                         font.bold: true
                     }
 
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: Theme.spaceXl
+
+                        Label {
+                            visible: wallet.mainBalance > 0 || wallet.bonusBalance > 0
+                            text: qsTr("Основной %1").arg(Theme.money(wallet.mainBalance))
+                            color: wallet.mainBalance > 0 ? Theme.text : Theme.warning
+                            font.pointSize: Theme.fontSubtitle
+                            font.bold: true
+                        }
+
+                        Label {
+                            visible: wallet.bonusBalance > 0
+                            text: qsTr("Бонус %1").arg(Theme.money(wallet.bonusBalance))
+                            color: Theme.success
+                            font.pointSize: Theme.fontSubtitle
+                        }
+
+                        Item { Layout.fillWidth: true }
+
+                        LegionButton {
+                            id: topUpButton
+                            kind: "secondary"
+                            text: qsTr("Пополнить")
+                            onClicked: wallet.topUp()
+                            Component.onCompleted: firstButton = topUpButton
+                        }
+                    }
+
                     Label {
                         Layout.fillWidth: true
-                        text: qsTr("Пополнение проходит в браузере. Баланс зачисляется после " +
-                                   "подтверждения платежа сервером.")
+                        text: qsTr("Единый баланс действует во всех клубах. Пополнение проходит " +
+                                   "в браузере, зачисление — после подтверждения платежа сервером.")
                         color: Theme.textMuted
                         font.pointSize: Theme.fontBody
                         wrapMode: Text.Wrap
@@ -203,7 +250,7 @@ LegionView {
                 height: 220
                 visible: wallet.empty
                 title: qsTr("Баланс пока пуст")
-                text: qsTr("Выберите клуб и пополните баланс — оплата откроется в браузере.")
+                text: qsTr("Пополните общий баланс — оплата откроется в браузере.")
                 actionText: qsTr("Выбрать клуб")
                 onAction: wallet.goSection("clubs")
             }
@@ -212,12 +259,20 @@ LegionView {
                 width: parent.width
                 spacing: Theme.spaceM
 
+                Label {
+                    width: parent.width
+                    visible: wallet.rows.length > 0
+                    text: qsTr("Примерное время игры по тарифу клуба")
+                    color: Theme.textMuted
+                    font.pointSize: Theme.fontBody
+                }
+
                 Repeater {
                     model: wallet.rows
 
                     delegate: Rectangle {
                         width: parent.width
-                        height: 112
+                        height: 96
                         radius: Theme.radiusM
                         color: Theme.panel
                         border.width: 1
@@ -234,7 +289,7 @@ LegionView {
 
                                 Label {
                                     Layout.fillWidth: true
-                                    text: wallet.clubName(modelData.club_id)
+                                    text: wallet.clubLabel(modelData)
                                     color: Theme.text
                                     font.pointSize: Theme.fontTitle
                                     font.bold: true
@@ -243,50 +298,12 @@ LegionView {
 
                                 Label {
                                     Layout.fillWidth: true
+                                    visible: modelData.minutes !== undefined &&
+                                             modelData.minutes !== null
                                     text: qsTr("Примерно %1 игры")
                                         .arg(Theme.duration(Number(modelData.minutes || 0) * 60))
                                     color: Theme.textMuted
                                     font.pointSize: Theme.fontSmall
-                                }
-                            }
-
-                            ColumnLayout {
-                                spacing: 2
-
-                                Label {
-                                    Layout.alignment: Qt.AlignRight
-                                    text: qsTr("Основной %1").arg(Theme.money(Api.clubMain(modelData)))
-                                    color: Api.clubMain(modelData) > 0 ? Theme.text : Theme.warning
-                                    font.pointSize: Theme.fontSubtitle
-                                    font.bold: true
-                                }
-
-                                Label {
-                                    Layout.alignment: Qt.AlignRight
-                                    text: qsTr("Бонус %1").arg(Theme.money(Api.clubBonus(modelData)))
-                                    color: Api.clubBonus(modelData) > 0 ? Theme.success : Theme.textDim
-                                    font.pointSize: Theme.fontSmall
-                                }
-
-                                Label {
-                                    Layout.alignment: Qt.AlignRight
-                                    text: qsTr("Всего %1").arg(Theme.money(Api.clubTotal(modelData)))
-                                    color: Theme.textMuted
-                                    font.pointSize: Theme.fontSmall
-                                }
-                            }
-
-                            LegionButton {
-                                id: rowButton
-                                kind: "secondary"
-                                text: qsTr("Пополнить")
-                                onClicked: wallet.go("qrc:/gui/legion/PaymentView.qml",
-                                                     { clubId: modelData.club_id,
-                                                       clubName: wallet.clubName(modelData.club_id) })
-                                Component.onCompleted: {
-                                    if (index === 0) {
-                                        firstButton = rowButton
-                                    }
                                 }
                             }
                         }

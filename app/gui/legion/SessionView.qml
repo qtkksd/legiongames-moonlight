@@ -48,7 +48,6 @@ LegionView {
     readonly property bool connectPending: api ? (api.connectPending === true) : false
     readonly property string pcName: session && session.pc && session.pc.name
                                      ? String(session.pc.name) : qsTr("Компьютер")
-    readonly property var walletRow: session && shell ? shell.walletFor(session.club_id) : null
     readonly property bool autoConnect: params && params.autoConnect === true
 
     // One page covers two situations: a selected club without a lease, and a
@@ -71,8 +70,6 @@ LegionView {
         catalogTick
         return shell && selectedClubId > 0 ? shell.clubById(selectedClubId) : null
     }
-    readonly property var selectedWalletRow: shell && selectedClubId > 0
-                                               ? shell.walletFor(selectedClubId) : null
     readonly property bool preSession: !hasSession && selectedClubId > 0
 
     readonly property string clubName: {
@@ -94,10 +91,12 @@ LegionView {
         return qsTr("Клуб")
     }
 
-    readonly property int selectedMinutes: selectedWalletRow
-                                           ? Number(selectedWalletRow.minutes || 0) : -1
-    readonly property real selectedBalance: selectedWalletRow
-                                            ? Number(selectedWalletRow.balance || 0) : 0
+    // Estimated time at the selected club's tariff from the shared balance.
+    readonly property int selectedMinutes: shell && selectedClubId > 0
+                                           ? shell.walletMinutesFor(selectedClubId) : -1
+    // One account-wide balance for the whole service.
+    readonly property real selectedBalance: shell ? shell.walletBalance : 0
+    readonly property real walletBonus: shell ? shell.walletBonus : 0
     readonly property int expectedMinutes: {
         if (session && session.minutes !== undefined && session.minutes !== null) {
             return Number(session.minutes)
@@ -830,7 +829,7 @@ LegionView {
                             }
 
                             Label {
-                                text: qsTr("баланс клуба")
+                                text: qsTr("баланс")
                                 color: Theme.textMuted
                                 font.pointSize: Theme.fontSmall
                             }
@@ -986,18 +985,15 @@ LegionView {
                             spacing: 0
 
                             Label {
-                                text: sessionView.walletRow
-                                      ? Theme.money(sessionView.walletRow.balance)
-                                      : "—"
-                                color: sessionView.walletRow &&
-                                       Number(sessionView.walletRow.balance) > 0
+                                text: shell ? Theme.money(sessionView.selectedBalance) : "—"
+                                color: sessionView.selectedBalance > 0
                                        ? Theme.text : Theme.warning
                                 font.pointSize: Theme.fontHeader
                                 font.bold: true
                             }
 
                             Label {
-                                text: qsTr("баланс клуба")
+                                text: qsTr("баланс")
                                 color: Theme.textMuted
                                 font.pointSize: Theme.fontSmall
                             }
@@ -1223,9 +1219,9 @@ LegionView {
                         Layout.fillWidth: true
                         Layout.preferredHeight: 88
                         clubName: sessionView.clubName
-                        balance: sessionView.walletRow ? sessionView.walletRow.balance : "0"
-                        bonus: sessionView.walletRow ? sessionView.walletRow.bonus : "0"
-                        minutes: sessionView.walletRow ? Number(sessionView.walletRow.minutes || 0) : -1
+                        balance: sessionView.selectedBalance
+                        bonus: sessionView.walletBonus
+                        minutes: sessionView.selectedMinutes
                     }
                 }
             }
