@@ -158,6 +158,7 @@ set "VSPATH=C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools"
 set "WIX=C:\\wix"
 set "DOTNET_ROOT=C:\\dotnet"
 set "PATH=C:\\Program Files\\7-Zip;C:\\wix;C:\\dotnet;C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\MSBuild\\Current\\Bin;%PATH%"
+set "BASE_PATH=%PATH%"
 set "CI_VERSION=%GIT_SHA%"
 set "COMMIT=%GIT_SHA_FULL%"
 set "TAG=" & set "EXACT=" & set "DESC="
@@ -171,14 +172,14 @@ for /f "delims=" %%i in ('git describe --tags --always 2^>nul') do set "DESC=%%i
 >> ci-meta.properties echo SHORT=%GIT_SHA%
 
 rem ===== x64 =====
-set "PATH=C:\\Qt\\6.11.0\\msvc2022_64\\bin;%PATH%"
+set "PATH=C:\\Qt\\6.11.0\\msvc2022_64\\bin;%BASE_PATH%"
 call "%VSPATH%\\VC\\Auxiliary\\Build\\vcvarsall.bat" x64
 for /f "usebackq delims=" %%i in (`"%CD%\\scripts\\vswhere.exe" -latest -products * -find VC\\Redist\\MSVC\\*\\x64\\Microsoft.VC*.CRT`) do set "VC_REDIST_DLL_PATH=%%i"
 call scripts\\build-arch.bat Release x64
 if errorlevel 1 exit /b 1
 
 rem ===== arm64 =====
-set "PATH=C:\\Qt\\6.11.0\\msvc2022_arm64\\bin;%PATH%"
+set "PATH=C:\\Qt\\6.11.0\\msvc2022_arm64\\bin;%BASE_PATH%"
 call scripts\\build-arch.bat Release arm64
 if errorlevel 1 exit /b 1
 
