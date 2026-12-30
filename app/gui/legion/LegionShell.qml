@@ -156,6 +156,7 @@ Item {
     property alias wallet: queryStore.wallet
     readonly property var walletClubs: queryStore.walletClubs
     readonly property real walletTotal: queryStore.walletTotal
+    readonly property real walletBalance: queryStore.walletTotal
     readonly property real walletMain: queryStore.walletMain
     readonly property real walletBonus: queryStore.walletBonus
     property alias catalog: queryStore.catalog
