@@ -180,6 +180,8 @@ if errorlevel 1 exit /b 1
 
 rem ===== arm64 =====
 set "PATH=C:\\Qt\\6.11.0\\msvc2022_arm64\\bin;%BASE_PATH%"
+call "%VSPATH%\\VC\\Auxiliary\\Build\\vcvarsall.bat" amd64_arm64
+if errorlevel 1 exit /b 1
 call scripts\\build-arch.bat Release arm64
 if errorlevel 1 exit /b 1
 
