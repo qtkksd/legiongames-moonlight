@@ -35,14 +35,11 @@ LegionView {
         if (session.minutes !== undefined && session.minutes !== null) {
             return Number(session.minutes)
         }
-        var row = shell ? Api.walletFor(home.wallet, session.club_id) : null
-        if (row && row.minutes !== undefined && row.minutes !== null) {
-            return Number(row.minutes)
-        }
-        return -1
+        return shell ? Api.walletMinutesFor(home.wallet, session.club_id) : -1
     }
     readonly property var queueEntry: shell ? shell.queueEntry : null
-    readonly property var wallet: shell ? shell.wallet : []
+    readonly property var wallet: shell ? shell.wallet : ({})
+    readonly property var walletClubs: shell ? shell.walletClubs : []
     readonly property var catalog: shell ? shell.catalog : []
     readonly property var gamification: shell ? shell.gamification : ({})
     readonly property var streak: Api.streakOf(gamification)
@@ -436,10 +433,8 @@ LegionView {
 
                                 Label {
                                     text: home.session
-                                          ? qsTr("Баланс клуба: %1")
-                                                .arg(Theme.money(Api.balanceFor(
-                                                         home.wallet,
-                                                         home.session.club_id)))
+                                          ? qsTr("Баланс: %1")
+                                                .arg(Theme.money(Api.walletBalance(home.wallet)))
                                           : ""
                                     color: Theme.text
                                     font.pointSize: Theme.fontSubtitle
@@ -607,7 +602,7 @@ LegionView {
                                         LegionButton {
                                             id: clubAction
                                             readonly property real clubBalance:
-                                                Api.balanceFor(home.wallet, modelData.id)
+                                                Api.walletBalance(home.wallet)
                                             readonly property real clubMinutePrice: {
                                                 var minute = Number(modelData.price_per_minute || 0)
                                                 if (minute > 0) {
@@ -718,9 +713,9 @@ LegionView {
                 BalancePanel {
                     id: totalBalance
                     width: (parent.width - Theme.spaceL) / 3
-                    title: qsTr("Всего на балансе")
-                    balance: Api.totalBalance(home.wallet)
-                    bonus: "0"
+                    title: qsTr("Общий баланс")
+                    balance: Api.walletBalance(home.wallet)
+                    bonus: Api.walletBonus(home.wallet)
                     minutes: -1
                     clickable: true
                     onClicked: home.goSection("wallet")
@@ -745,13 +740,13 @@ LegionView {
 
                         Label {
                             Layout.fillWidth: true
-                            text: qsTr("Кошелёк по клубам")
+                            text: qsTr("Примерное время по клубам")
                             color: Theme.textMuted
                             font.pointSize: Theme.fontBody
                         }
 
                         Repeater {
-                            model: home.wallet
+                            model: home.walletClubs
 
                             delegate: RowLayout {
                                 Layout.fillWidth: true
@@ -767,31 +762,22 @@ LegionView {
                                     elide: Text.ElideRight
                                 }
 
-                                ColumnLayout {
-                                    spacing: 0
-
-                                    Label {
-                                        Layout.alignment: Qt.AlignRight
-                                        text: Theme.money(Api.clubMain(modelData))
-                                        color: Api.clubMain(modelData) > 0 ? Theme.text : Theme.warning
-                                        font.pointSize: Theme.fontBody
-                                        font.bold: true
-                                    }
-
-                                    Label {
-                                        Layout.alignment: Qt.AlignRight
-                                        visible: Api.clubBonus(modelData) > 0
-                                        text: qsTr("+ бонус %1").arg(Theme.money(Api.clubBonus(modelData)))
-                                        color: Theme.success
-                                        font.pointSize: Theme.fontBody
-                                    }
+                                Label {
+                                    Layout.alignment: Qt.AlignRight
+                                    visible: modelData.minutes !== undefined &&
+                                             modelData.minutes !== null
+                                    text: qsTr("%1 мин")
+                                          .arg(Number(modelData.minutes || 0))
+                                    color: Theme.textMuted
+                                    font.pointSize: Theme.fontBody
+                                    font.bold: true
                                 }
                             }
                         }
 
                         Label {
-                            visible: home.wallet.length === 0
-                            text: qsTr("Баланс пока пуст")
+                            visible: home.walletClubs.length === 0
+                            text: qsTr("Нет данных о клубах")
                             color: Theme.textMuted
                             font.pointSize: Theme.fontSmall
                         }

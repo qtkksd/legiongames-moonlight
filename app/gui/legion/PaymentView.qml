@@ -178,7 +178,7 @@ LegionView {
                 if (!wasSucceeded && shell.notifications) {
                     shell.notifications.notifySuccess(
                         qsTr("Баланс пополнен"),
-                        qsTr("Деньги зачислены на баланс клуба."),
+                        qsTr("Деньги зачислены на общий баланс."),
                         payment.intentAmount.length > 0
                             ? qsTr("Сумма: %1").arg(Theme.money(payment.intentAmount))
                             : "")
@@ -341,14 +341,17 @@ LegionView {
 
                     Label {
                         Layout.fillWidth: true
-                        text: qsTr("Баланс пополняется для одного клуба. Чек 54-ФЗ придёт на email, " +
-                                   "который вы укажете в браузере.")
+                        text: qsTr("Пополнение зачисляется на общий баланс аккаунта и доступно " +
+                                   "во всех клубах. Чек 54-ФЗ придёт на email, который вы " +
+                                   "укажете в браузере.")
                         color: Theme.textMuted
                         font.pointSize: Theme.fontTitle
                         wrapMode: Text.Wrap
                     }
 
-                    // Club picker (when opened from the wallet)
+                    // Club picker (when opened from the wallet). The club id is
+                    // still sent with the intent for provenance, promo and
+                    // receipt, while the balance is account-wide.
                     ColumnLayout {
                         Layout.fillWidth: true
                         visible: payment.clubId <= 0
@@ -479,9 +482,9 @@ LegionView {
                         Layout.fillWidth: true
                         Layout.preferredHeight: 88
                         clubName: payment.clubName
-                        balance: payment.shell ? payment.shell.balanceFor(payment.clubId) : "0"
-                        bonus: payment.walletRow ? payment.walletRow.bonus : "0"
-                        minutes: payment.walletRow ? Number(payment.walletRow.minutes || 0) : -1
+                        balance: payment.walletBalance
+                        bonus: payment.walletBonus
+                        minutes: payment.minutes
                     }
 
                     ErrorBanner {
@@ -569,9 +572,9 @@ LegionView {
 
                     Label {
                         Layout.fillWidth: true
-                        text: qsTr("Оплата %1 для клуба «%2» открыта в браузере. " +
-                                   "Баланс обновится только после подтверждения сервером.")
-                            .arg(Theme.money(payment.amount)).arg(payment.clubName)
+                        text: qsTr("Оплата %1 открыта в браузере. Пополнение зачислится " +
+                                   "на общий баланс только после подтверждения сервером.")
+                            .arg(Theme.money(payment.amount))
                         color: Theme.text
                         font.pointSize: Theme.fontTitle
                         wrapMode: Text.Wrap
@@ -663,8 +666,7 @@ LegionView {
                     Label {
                         Layout.fillWidth: true
                         visible: payment.stage === "succeeded"
-                        text: qsTr("Баланс клуба «%1» пополнен на %2.")
-                            .arg(payment.clubName)
+                        text: qsTr("Общий баланс пополнен на %1.")
                             .arg(Theme.money(payment.intentAmount.length > 0 ? payment.intentAmount
                                                                              : payment.amount))
                         color: Theme.text
@@ -704,9 +706,9 @@ LegionView {
                         Layout.preferredHeight: 88
                         visible: payment.stage === "succeeded"
                         clubName: payment.clubName
-                        balance: payment.shell ? payment.shell.balanceFor(payment.clubId) : "0"
-                        bonus: payment.walletRow ? payment.walletRow.bonus : "0"
-                        minutes: payment.walletRow ? Number(payment.walletRow.minutes || 0) : -1
+                        balance: payment.walletBalance
+                        bonus: payment.walletBonus
+                        minutes: payment.minutes
                     }
 
                     Label {
@@ -787,4 +789,9 @@ LegionView {
     }
 
     readonly property var walletRow: shell ? shell.walletFor(clubId) : null
+    readonly property real walletBalance: shell ? shell.walletBalance : 0
+    readonly property real walletBonus: shell ? shell.walletBonus : 0
+    readonly property int minutes: walletRow && walletRow.minutes !== undefined &&
+                                   walletRow.minutes !== null
+                                   ? Number(walletRow.minutes) : -1
 }

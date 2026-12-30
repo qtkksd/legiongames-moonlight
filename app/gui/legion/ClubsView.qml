@@ -201,7 +201,7 @@ LegionView {
                 height: 124
                 club: modelData
                 stale: clubs.stale
-                hasFunds: clubs.shell ? clubs.shell.balanceFor(modelData.id) > 0 : false
+                hasFunds: clubs.shell ? clubs.shell.walletBalance > 0 : false
                 current: ListView.isCurrentItem && clubList.activeFocus
                 onActivated: clubs.openClub(modelData)
             }

@@ -53,7 +53,11 @@ LegionView {
     readonly property bool stale: Theme.isStale(updatedAt)
     readonly property bool open: Api.isClubOpen(club)
     readonly property int freeUnits: club ? Number(club.free_units || 0) : 0
-    readonly property var balance: shell ? shell.balanceFor(clubId) : 0
+    readonly property var balance: shell ? shell.walletBalance : 0
+    readonly property real bonus: shell ? shell.walletBonus : 0
+    readonly property int minutes: walletRow && walletRow.minutes !== undefined &&
+                                   walletRow.minutes !== null
+                                   ? Number(walletRow.minutes) : -1
     readonly property real money: Number(balance || 0)
     readonly property real minutePrice: club ? Number(club.price_per_minute || 0) : 0
     readonly property bool enoughForMinute: money > 0 &&
@@ -545,7 +549,7 @@ LegionView {
 
                             Label {
                                 Layout.fillWidth: true
-                                text: qsTr("Баланс для этого клуба")
+                                text: qsTr("Общий баланс")
                                 color: Theme.textMuted
                                 font.pointSize: Theme.fontBody
                                 elide: Text.ElideRight
@@ -560,9 +564,8 @@ LegionView {
 
                             Label {
                                 Layout.fillWidth: true
-                                visible: Number(detail.walletRow ? detail.walletRow.bonus : 0) > 0
-                                text: qsTr("+ бонус %1").arg(Theme.money(detail.walletRow
-                                                                        ? detail.walletRow.bonus : 0))
+                                visible: detail.bonus > 0
+                                text: qsTr("+ бонус %1").arg(Theme.money(detail.bonus))
                                 color: Theme.success
                                 font.pointSize: Theme.fontSmall
                                 wrapMode: Text.Wrap
@@ -589,8 +592,8 @@ LegionView {
                             }
 
                             Label {
-                                text: detail.walletRow && Number(detail.walletRow.minutes) >= 0
-                                      ? qsTr("%1 мин").arg(Number(detail.walletRow.minutes))
+                                text: detail.minutes >= 0
+                                      ? qsTr("%1 мин").arg(detail.minutes)
                                       : "—"
                                 color: Theme.text
                                 font.pointSize: Theme.fontHeader

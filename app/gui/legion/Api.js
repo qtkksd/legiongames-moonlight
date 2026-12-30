@@ -347,11 +347,29 @@ function entryOf(data) {
     return data.entry
 }
 
+// Wallet payloads come in two shapes: the current single-account payload
+// ({ balance, main, bonus, clubs: [...] }) and the legacy per-club array
+// ([{ club_id, balance, bonus, minutes }, ...]). Both are accepted here.
+function isWalletList(data) {
+    return !!data && typeof data === "object" &&
+           typeof data.length === "number"
+}
+
+function hasValue(value) {
+    return value !== undefined && value !== null && value !== ""
+}
+
 function walletClubsOf(data) {
-    if (!data || !data.clubs) {
+    if (!data) {
         return []
     }
-    return data.clubs
+    if (data.clubs !== undefined && data.clubs !== null) {
+        return data.clubs
+    }
+    if (isWalletList(data)) {
+        return data
+    }
+    return []
 }
 
 function updatedAtOf(data) {
@@ -405,31 +423,142 @@ function clubName(clubs, id) {
     return club && club.name ? club.name : ""
 }
 
-function walletFor(walletClubs, id) {
-    if (!walletClubs) {
-        return null
-    }
-    for (var i = 0; i < walletClubs.length; i++) {
-        if (String(walletClubs[i].club_id) === String(id)) {
-            return walletClubs[i]
+function walletFor(wallet, id) {
+    var clubs = walletClubsOf(wallet)
+    for (var i = 0; i < clubs.length; i++) {
+        var row = clubs[i]
+        if (!row) {
+            continue
+        }
+        if (String(row.club_id) === String(id)) {
+            return row
+        }
+        if (row.club && row.club.id !== undefined &&
+                String(row.club.id) === String(id)) {
+            return row
         }
     }
     return null
 }
 
-function balanceFor(walletClubs, id) {
-    var row = walletFor(walletClubs, id)
+// Estimated play time for one club, computed by the server at that club's
+// tariff from the shared account balance. Legacy payloads carry the same
+// `minutes` field on each per-club row.
+function walletMinutesFor(wallet, id) {
+    var row = walletFor(wallet, id)
+    if (!row) {
+        return -1
+    }
+    if (row.minutes === undefined || row.minutes === null) {
+        return -1
+    }
+    return Number(row.minutes)
+}
+
+function hasGlobalWalletFields(wallet) {
+    if (!wallet || isWalletList(wallet)) {
+        return false
+    }
+    return hasValue(wallet.balance) || hasValue(wallet.total) ||
+           hasValue(wallet.main) || hasValue(wallet.main_total) ||
+           hasValue(wallet.bonus) || hasValue(wallet.bonus_total)
+}
+
+function legacyWalletTotal(wallet) {
+    var clubs = walletClubsOf(wallet)
+    var total = 0
+    for (var i = 0; i < clubs.length; i++) {
+        total += clubTotal(clubs[i])
+    }
+    return total
+}
+
+function legacyWalletMain(wallet) {
+    var clubs = walletClubsOf(wallet)
+    var total = 0
+    for (var i = 0; i < clubs.length; i++) {
+        total += clubMain(clubs[i])
+    }
+    return total
+}
+
+function legacyWalletBonus(wallet) {
+    var clubs = walletClubsOf(wallet)
+    var total = 0
+    for (var i = 0; i < clubs.length; i++) {
+        total += clubBonus(clubs[i])
+    }
+    return total
+}
+
+// Single account-wide balance. Top-level fields win; legacy per-club arrays
+// fall back to the sum of their rows.
+function walletBalance(wallet) {
+    if (!wallet) {
+        return 0
+    }
+    if (!isWalletList(wallet)) {
+        if (hasValue(wallet.balance)) {
+            return Number(wallet.balance)
+        }
+        if (hasValue(wallet.total)) {
+            return Number(wallet.total)
+        }
+    }
+    return legacyWalletTotal(wallet)
+}
+
+function walletMain(wallet) {
+    if (!wallet) {
+        return 0
+    }
+    if (!isWalletList(wallet)) {
+        if (hasValue(wallet.main)) {
+            return Number(wallet.main)
+        }
+        if (hasValue(wallet.main_total)) {
+            return Number(wallet.main_total)
+        }
+        if (hasValue(wallet.balance) || hasValue(wallet.total)) {
+            return Math.max(0, walletBalance(wallet) - walletBonus(wallet))
+        }
+    }
+    return legacyWalletMain(wallet)
+}
+
+function walletBonus(wallet) {
+    if (!wallet) {
+        return 0
+    }
+    if (!isWalletList(wallet)) {
+        if (hasValue(wallet.bonus)) {
+            return Number(wallet.bonus)
+        }
+        if (hasValue(wallet.bonus_total)) {
+            return Number(wallet.bonus_total)
+        }
+    }
+    return legacyWalletBonus(wallet)
+}
+
+// Balance used for spend checks. A single-account payload returns the global
+// balance for every club; a legacy payload returns that club's own row.
+function balanceFor(wallet, id) {
+    if (hasGlobalWalletFields(wallet)) {
+        return walletBalance(wallet)
+    }
+    var row = walletFor(wallet, id)
     return row ? clubTotal(row) : 0
 }
 
 // The server may expose the refundable main part explicitly. Older payloads
-// carry `balance` as the whole club balance and `bonus` as the non-refundable
+// carry `balance` as the whole balance and `bonus` as the non-refundable
 // part, so main = balance - bonus in that case.
 function clubMain(row) {
     if (!row) {
         return 0
     }
-    if (row.main !== undefined && row.main !== null) {
+    if (hasValue(row.main)) {
         return Number(row.main)
     }
     return Math.max(0, Number(row.balance || 0) - Number(row.bonus || 0))
@@ -443,21 +572,14 @@ function clubTotal(row) {
     if (!row) {
         return 0
     }
-    if (row.total !== undefined && row.total !== null) {
+    if (hasValue(row.total)) {
         return Number(row.total)
     }
     return clubMain(row) + clubBonus(row)
 }
 
-function totalBalance(walletClubs) {
-    var total = 0
-    if (!walletClubs) {
-        return total
-    }
-    for (var i = 0; i < walletClubs.length; i++) {
-        total += clubTotal(walletClubs[i])
-    }
-    return total
+function totalBalance(wallet) {
+    return walletBalance(wallet)
 }
 
 // ---- gamification and account summary -----------------------------------
