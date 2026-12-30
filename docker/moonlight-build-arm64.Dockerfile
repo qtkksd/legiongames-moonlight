@@ -68,6 +68,12 @@ RUN git clone --depth 1 --branch 1.5.3 https://code.videolan.org/videolan/dav1d.
     && cd / \
     && rm -rf /tmp/dav1d
 
+RUN git clone --depth 1 --branch v1.4.313 https://github.com/KhronosGroup/Vulkan-Headers /tmp/Vulkan-Headers \
+    && cmake -S /tmp/Vulkan-Headers -B /tmp/Vulkan-Headers/build -DCMAKE_INSTALL_PREFIX=/usr/local \
+    && cmake --build /tmp/Vulkan-Headers/build --target install \
+    && rm -rf /tmp/Vulkan-Headers \
+    && ldconfig
+
 RUN git clone --depth 1 --branch n8.1 https://github.com/FFmpeg/FFmpeg /tmp/FFmpeg \
     && cd /tmp/FFmpeg \
     && ./configure --enable-pic --disable-static --enable-shared --disable-all --disable-autodetect \
