@@ -223,7 +223,7 @@ ls -la artifacts/linux
         checkout scm
         sh '''#!/bin/bash
 set -euo pipefail
-docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD":/src -w /src -e CI_VERSION="$GIT_SHA" -e COMMIT="$GIT_SHA_FULL" -e BUILD_NUMBER="$BUILD_NUMBER" -e APPIMAGE_EXTRACT_AND_RUN=1 moonlight-build:22.04-arm64 bash -lc 'scripts/build-appimage.sh'
+docker run --rm --network host -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD":/src -w /src -e CI_VERSION="$GIT_SHA" -e COMMIT="$GIT_SHA_FULL" -e BUILD_NUMBER="$BUILD_NUMBER" -e APPIMAGE_EXTRACT_AND_RUN=1 moonlight-build:22.04-arm64 bash -lc 'scripts/build-appimage.sh'
 mkdir -p artifacts/linux_arm64
 IMG=$(ls build/installer-release/Moonlight-*.AppImage | head -1)
 cp "$IMG" artifacts/linux_arm64/Moonlight-arm64.AppImage
