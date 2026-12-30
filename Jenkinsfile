@@ -144,16 +144,12 @@ python3 scripts/test-update-manifest-tools.py
       }
     }
 
-    stage('Windows (MSVC2022 + Qt6 x64)') {
+    stage('Windows (MSVC2022 + Qt6 x64 + arm64)') {
       agent { label 'windows-msys2' }
       steps {
         checkout scm
         writeFile file: 'ci-patch.ps1', text: '''$p='globaldefs.pri'
 (Get-Content $p) -replace [regex]::Escape('QMAKE_LFLAGS += -cetcompat'),'# ci' | Set-Content $p -Encoding ascii
-$p='scripts/generate-bundle.bat'
-(Get-Content $p) -replace [regex]::Escape('if not exist "%BUILD_ROOT%\\build-arm64-%BUILD_CONFIG%\\Moonlight.msi" ('),'if 1==2 (' | Set-Content $p -Encoding ascii
-$p='wix/MoonlightSetup/Bundle.wxs'
-(Get-Content $p -Raw) -replace '(?s)\\s*<MsiPackage Id="Moonlight_arm64".*?</MsiPackage>','' | Set-Content $p -Encoding ascii
 '''
         writeFile file: 'ci-build-win.bat', text: '''@echo off
 setlocal enableextensions
@@ -181,7 +177,12 @@ for /f "usebackq delims=" %%i in (`"%CD%\\scripts\\vswhere.exe" -latest -product
 call scripts\\build-arch.bat Release x64
 if errorlevel 1 exit /b 1
 
-rem ===== bundle (x64 only) =====
+rem ===== arm64 =====
+set "PATH=C:\\Qt\\6.11.0\\msvc2022_arm64\\bin;%PATH%"
+call scripts\\build-arch.bat Release arm64
+if errorlevel 1 exit /b 1
+
+rem ===== bundle (x64 + arm64) =====
 call scripts\\generate-bundle.bat Release
 if errorlevel 1 exit /b 1
 
