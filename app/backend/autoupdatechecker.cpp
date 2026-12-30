@@ -339,6 +339,8 @@ QString AutoUpdateChecker::platformAssetKey()
     return QStringLiteral("windows");
 #elif defined(Q_OS_DARWIN) || defined(Q_OS_MACOS)
     return QStringLiteral("macos");
+#elif defined(Q_PROCESSOR_ARM_64)
+    return QStringLiteral("linux_arm64");
 #else
     return QStringLiteral("linux");
 #endif

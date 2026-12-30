@@ -1,9 +1,9 @@
 # Jenkins pipelines (Moonlight stg + prod)
 
-Local Jenkins builds and publishes the Windows installer and Linux AppImage to
+Local Jenkins builds and publishes the Windows installer and Linux x86_64/arm64 AppImages to
 `/pkgs/moonlight` on the controller. Source stays in Git; builds and tests run
-locally on the controller (Docker `moonlight-build:22.04`) and VM400
-(`windows-msys2`). Update manifests are always signed schema-2 manifests
+locally on the controller (Docker `moonlight-build:22.04`), on the `arm64` Pi
+agent (Docker `moonlight-build:22.04-arm64`) and VM400 (`windows-msys2`). Update manifests are always signed schema-2 manifests
 (Ed25519 + RSA-PSS SHA-256) — there is no unsigned or schema-less output.
 
 ## Jobs
@@ -18,9 +18,11 @@ locally on the controller (Docker `moonlight-build:22.04`) and VM400
 
 All pipeline files use `checkout scm`, so each job checks out the branch
 configured in Jenkins itself; no hardcoded branch or repository URL is used.
-The Windows stage still builds MSVC2022 + Qt6 x64 on the `windows-msys2` agent
-and the Linux AppImage stage still builds in `moonlight-build:22.04` on the
-controller. Only Windows and Linux are built by these pipelines.
+The Windows stage builds MSVC2022 + Qt6 x64 on the `windows-msys2` agent, the
+Linux x86_64 AppImage stage builds in `moonlight-build:22.04` on the controller,
+and the Linux arm64 AppImage stage builds in `moonlight-build:22.04-arm64` on
+the `arm64` agent. Windows, Linux x86_64 and Linux arm64 are built by these
+pipelines; manifests publish assets `windows`, `linux` and `linux_arm64`.
 
 ## `Jenkinsfile` parameters
 
@@ -54,6 +56,8 @@ controller. Only Windows and Linux are built by these pipelines.
    produces `artifacts/windows/MoonlightSetup.exe` (+ portable zip).
 4. **Linux AppImage** (controller/Docker) — unchanged `build-appimage.sh`,
    produces `artifacts/linux/Moonlight-x86_64.AppImage`.
+5. **Linux AppImage arm64** (`arm64` agent/Docker) — builds
+   `artifacts/linux_arm64/Moonlight-arm64.AppImage` in `moonlight-build:22.04-arm64`.
 5. **Approve production publish** (production, non-DRY_RUN) — Jenkins `input`
    gate showing version/tag/commit/build/target; aborted/timeout means no
    production path is touched.
@@ -69,7 +73,7 @@ Staging (`moonlight-stg`):
 - Asset URLs: `https://pkgs.legiongames.ru/moonlight/stg/latest/...`
 - Manifest: `schema: 2`, `channel: "staging"`, `min_supported_build`,
   `build: currentBuild.number`, `commit`, `commit_full`, `tag`, `assets`
-  (`windows`, `linux` with `url`, `sha256`, `size`).
+  (`windows`, `linux`, `linux_arm64` with `url`, `sha256`, `size`).
 - Signed with staging keys; `/pkgs/moonlight/stg/latest` is replaced
   atomically (`ln -sfn` + `mv -Tf`).
 

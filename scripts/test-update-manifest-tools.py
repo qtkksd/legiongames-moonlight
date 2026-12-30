@@ -84,9 +84,13 @@ def generate_keys(tmp: Path):
 def make_assets(root: Path):
     (root / "windows").mkdir(parents=True, exist_ok=True)
     (root / "linux").mkdir(parents=True, exist_ok=True)
+    (root / "linux_arm64").mkdir(parents=True, exist_ok=True)
     (root / "windows" / "MoonlightSetup.exe").write_bytes(b"MZ" + b"w" * 4096)
     (root / "linux" / "Moonlight-x86_64.AppImage").write_bytes(b"ELF" + b"l" * 4096)
-    return root / "windows" / "MoonlightSetup.exe", root / "linux" / "Moonlight-x86_64.AppImage"
+    (root / "linux_arm64" / "Moonlight-arm64.AppImage").write_bytes(b"ELF" + b"a" * 4096)
+    return (root / "windows" / "MoonlightSetup.exe",
+            root / "linux" / "Moonlight-x86_64.AppImage",
+            root / "linux_arm64" / "Moonlight-arm64.AppImage")
 
 
 def sign_manifest(tmp: Path, ed: Path, rsa: Path, unsigned: Path, signed: Path):
@@ -105,7 +109,7 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="moonlight-manifest-test-") as tmpdir:
         tmp = Path(tmpdir)
         ed, rsa = generate_keys(tmp)
-        win, lin = make_assets(tmp / "assets")
+        win, lin, lin_arm64 = make_assets(tmp / "assets")
 
         for channel, version, url_base, tag in (
             ("staging", "6.2.15", "https://pkgs.legiongames.ru/moonlight/stg/latest", "v6.2.15-stg"),
@@ -127,6 +131,7 @@ def main() -> int:
                 "--url-base", url_base,
                 "--asset", f"windows={win}",
                 "--asset", f"linux={lin}",
+                "--asset", f"linux_arm64={lin_arm64}",
                 "--output", unsigned,
             )
             prepared = json.loads(unsigned.read_text(encoding="utf-8"))
