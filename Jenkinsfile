@@ -203,13 +203,30 @@ exit /b 0
         sh '''#!/bin/bash
 set -euo pipefail
 HOSTWS=$(printf '%s' "$WORKSPACE" | sed 's#/var/jenkins_home#/root/jenkins/home#')
-docker run --rm -v "$HOSTWS":/src -w /src -e CI_VERSION="$GIT_SHA" -e APPIMAGE_EXTRACT_AND_RUN=1 moonlight-build:22.04 bash -lc 'scripts/build-appimage.sh'
+docker run --rm -v "$HOSTWS":/src -w /src -e CI_VERSION="$GIT_SHA" -e COMMIT="$GIT_SHA_FULL" -e BUILD_NUMBER="$BUILD_NUMBER" -e APPIMAGE_EXTRACT_AND_RUN=1 moonlight-build:22.04 bash -lc 'scripts/build-appimage.sh'
 mkdir -p artifacts/linux
 cp build/installer-release/Moonlight-*-x86_64.AppImage artifacts/linux/Moonlight-x86_64.AppImage
 ls -la artifacts/linux
 '''
         archiveArtifacts artifacts: 'artifacts/linux/**', allowEmptyArchive: true
         stash name: 'lin', includes: 'artifacts/linux/**'
+      }
+    }
+
+    stage('Linux AppImage arm64') {
+      agent { label 'arm64' }
+      steps {
+        checkout scm
+        sh '''#!/bin/bash
+set -euo pipefail
+docker run --rm -v "$PWD":/src -w /src -e CI_VERSION="$GIT_SHA" -e COMMIT="$GIT_SHA_FULL" -e BUILD_NUMBER="$BUILD_NUMBER" -e APPIMAGE_EXTRACT_AND_RUN=1 moonlight-build:22.04-arm64 bash -lc 'scripts/build-appimage.sh'
+mkdir -p artifacts/linux_arm64
+IMG=$(ls build/installer-release/Moonlight-*.AppImage | head -1)
+cp "$IMG" artifacts/linux_arm64/Moonlight-arm64.AppImage
+ls -la artifacts/linux_arm64
+'''
+        archiveArtifacts artifacts: 'artifacts/linux_arm64/**', allowEmptyArchive: true
+        stash name: 'lin-arm64', includes: 'artifacts/linux_arm64/**'
       }
     }
 
@@ -243,6 +260,7 @@ This signs a schema-2 manifest with production keys and atomically updates
       steps {
         unstash 'win'
         unstash 'lin'
+        unstash 'lin-arm64'
         sh '''#!/bin/bash
 set -euo pipefail
 umask 077
@@ -270,11 +288,12 @@ else
 fi
 
 WORK=$(mktemp -d "${WORKSPACE}/.publish.XXXXXX")
-mkdir -p "${WORK}/assets/windows" "${WORK}/assets/linux"
+mkdir -p "${WORK}/assets/windows" "${WORK}/assets/linux" "${WORK}/assets/linux_arm64"
 cp artifacts/windows/MoonlightSetup.exe "${WORK}/assets/windows/MoonlightSetup.exe"
 cp artifacts/linux/Moonlight-x86_64.AppImage "${WORK}/assets/linux/Moonlight-x86_64.AppImage"
-chmod 644 "${WORK}/assets/windows/MoonlightSetup.exe" "${WORK}/assets/linux/Moonlight-x86_64.AppImage"
-if [ ! -s "${WORK}/assets/windows/MoonlightSetup.exe" ] || [ ! -s "${WORK}/assets/linux/Moonlight-x86_64.AppImage" ]; then
+cp artifacts/linux_arm64/Moonlight-arm64.AppImage "${WORK}/assets/linux_arm64/Moonlight-arm64.AppImage"
+chmod 644 "${WORK}/assets/windows/MoonlightSetup.exe" "${WORK}/assets/linux/Moonlight-x86_64.AppImage" "${WORK}/assets/linux_arm64/Moonlight-arm64.AppImage"
+if [ ! -s "${WORK}/assets/windows/MoonlightSetup.exe" ] || [ ! -s "${WORK}/assets/linux/Moonlight-x86_64.AppImage" ] || [ ! -s "${WORK}/assets/linux_arm64/Moonlight-arm64.AppImage" ]; then
   echo "ERROR: build artifacts are missing or empty" >&2
   exit 1
 fi
@@ -291,6 +310,7 @@ python3 scripts/prepare-update-manifest.py \
   --url-base "${URL_BASE}" \
   --asset "windows=${WORK}/assets/windows/MoonlightSetup.exe" \
   --asset "linux=${WORK}/assets/linux/Moonlight-x86_64.AppImage" \
+  --asset "linux_arm64=${WORK}/assets/linux_arm64/Moonlight-arm64.AppImage" \
   --output "${WORK}/manifest.unsigned.json"
 
 python3 scripts/validate-update-manifest.py \
