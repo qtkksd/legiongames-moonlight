@@ -444,8 +444,10 @@ private slots:
                 "\"client_accepted_at\":\"2026-11-21T12:00:00Z\","
                 "\"device_label\":\"DESKTOP-01\","
                 "\"documents\":[{\"document_id\":\"user_agreement\",\"sha256\":\"%1\","
+                "\"url\":\"https://legiongames.ru/user-agreement.pdf\","
                 "\"version\":\"2026-12-07\"},"
                 "{\"document_id\":\"pdn_consent\",\"sha256\":\"%2\","
+                "\"url\":\"https://legiongames.ru/privacy-consent.pdf\","
                 "\"version\":\"2026-12-07\"}],"
                 "\"locale\":\"ru-RU\",\"pdn_consent\":true,\"surface\":\"app\",\"v\":1}")
                 .arg(sha256Hex64('a'), sha256Hex64('b'));
