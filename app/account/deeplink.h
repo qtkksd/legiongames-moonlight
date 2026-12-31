@@ -36,6 +36,11 @@ public:
     static QString canonicalPaymentUrl(const QString &paymentId);
     static QString canonicalReferralUrl(const QString &code);
 
+    // Linux AppImage/portable launch: ensure a desktop entry for this binary
+    // and register it as the default legiongames:// handler in the user's
+    // session (no-op on other platforms).
+    static void ensureLinuxUrlHandler();
+
     // Secondary instance: send the URL to the running primary. Returns true
     // when the URL was delivered and this process should exit.
     bool forwardToPrimary(const QString &url, int timeoutMs = 500);
