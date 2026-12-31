@@ -1,9 +1,10 @@
 [Desktop Entry]
 Name=Moonlight
 Comment=Stream games and other applications from another PC running Sunshine or GeForce Experience
-Exec=moonlight
+Exec=moonlight %U
 Icon=moonlight
 Terminal=false
 Type=Application
 Categories=Qt;Game;Network;RemoteAccess;
+MimeType=x-scheme-handler/legiongames;
 Keywords=nvidia;gamestream;stream;sunshine;remote play;

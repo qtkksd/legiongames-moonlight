@@ -764,6 +764,13 @@ int main(int argc, char *argv[])
 
     QGuiApplication app(argc, argv);
 
+#ifdef Q_OS_LINUX
+    // AppImage/portable launches do not go through a package manager, so make
+    // sure the desktop entry and default legiongames:// handler exist for this
+    // binary before a browser can invoke it.
+    DeepLink::ensureLinuxUrlHandler();
+#endif
+
     const int manropeFontId =
         QFontDatabase::addApplicationFont(QStringLiteral(":/res/fonts/Manrope-Regular.ttf"));
     QFontDatabase::addApplicationFont(QStringLiteral(":/res/fonts/Manrope-SemiBold.ttf"));

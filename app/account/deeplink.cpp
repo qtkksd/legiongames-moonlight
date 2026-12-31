@@ -8,6 +8,13 @@
 #include <QUrl>
 #include <QtDebug>
 
+#ifdef Q_OS_LINUX
+#include <QCoreApplication>
+#include <QFile>
+#include <QProcess>
+#include <QStandardPaths>
+#endif
+
 namespace {
 
 const char kScheme[] = "legiongames";
@@ -227,6 +234,90 @@ QString DeepLink::referralCodeFromArguments(const QStringList &arguments)
     }
 
     return QString();
+}
+
+void DeepLink::ensureLinuxUrlHandler()
+{
+#ifdef Q_OS_LINUX
+    QString target = qEnvironmentVariable("APPIMAGE").trimmed();
+    if (target.isEmpty()) {
+        target = QCoreApplication::applicationFilePath();
+    }
+    if (target.isEmpty()) {
+        return;
+    }
+
+    const QString appsDir = QStandardPaths::writableLocation(
+        QStandardPaths::GenericDataLocation) + QStringLiteral("/applications");
+    if (!QDir().mkpath(appsDir)) {
+        qWarning() << "DeepLink: cannot create applications directory" << appsDir;
+        return;
+    }
+
+    const QString desktopId = QStringLiteral("legiongames-moonlight.desktop");
+    const QString desktopPath = appsDir + QLatin1Char('/') + desktopId;
+    QString escaped = target;
+    escaped.replace(QLatin1Char('\\'), QStringLiteral("\\\\"));
+    escaped.replace(QLatin1Char('"'), QStringLiteral("\\\""));
+    const QString content = QStringLiteral(
+        "[Desktop Entry]\n"
+        "Type=Application\n"
+        "Name=Moonlight\n"
+        "Comment=LegionGames Moonlight\n"
+        "Exec=\"%1\" %%U\n"
+        "Icon=applications-games\n"
+        "Terminal=false\n"
+        "Categories=Game;\n"
+        "MimeType=x-scheme-handler/legiongames;\n").arg(escaped);
+
+    bool changed = true;
+    QFile file(desktopPath);
+    if (file.exists() && file.open(QIODevice::ReadOnly)) {
+        changed = QString::fromUtf8(file.readAll()) != content;
+        file.close();
+    }
+    if (changed) {
+        if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            qWarning() << "DeepLink: cannot write desktop entry" << desktopPath;
+            return;
+        }
+        file.write(content.toUtf8());
+        file.close();
+    }
+
+    const QString updater = QStandardPaths::findExecutable(
+        QStringLiteral("update-desktop-database"));
+    if (!updater.isEmpty() && changed) {
+        QProcess process;
+        process.start(updater, QStringList{appsDir});
+        process.waitForFinished(2000);
+    }
+
+    const QString xdgMime = QStandardPaths::findExecutable(
+        QStringLiteral("xdg-mime"));
+    if (xdgMime.isEmpty()) {
+        qWarning() << "DeepLink: xdg-mime not found; legiongames:// handler may not be default";
+        return;
+    }
+
+    QProcess query;
+    query.start(xdgMime, QStringList{QStringLiteral("query"), QStringLiteral("default"),
+                                     QStringLiteral("x-scheme-handler/legiongames")});
+    query.waitForFinished(1500);
+    const QString current = QString::fromUtf8(
+        query.readAllStandardOutput()).trimmed();
+    if (current != desktopId) {
+        QProcess setDefault;
+        setDefault.start(xdgMime, QStringList{QStringLiteral("default"), desktopId,
+                                              QStringLiteral("x-scheme-handler/legiongames")});
+        setDefault.waitForFinished(2500);
+        if (setDefault.exitStatus() != QProcess::NormalExit ||
+            setDefault.exitCode() != 0) {
+            qWarning() << "DeepLink: xdg-mime default failed:"
+                       << QString::fromUtf8(setDefault.readAllStandardError()).trimmed();
+        }
+    }
+#endif
 }
 
 QString DeepLink::serverName()
